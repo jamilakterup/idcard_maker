@@ -117,6 +117,8 @@ export default function BulkPage() {
             resolve();
           });
         });
+        await applyPhotosToCanvas(c, fabric, rows[previewIdx]);
+        c.renderAll();
         const url = c.toDataURL({ format: "png", multiplier: 0.5 });
         c.dispose();
         if (!cancelled) setPreviewUrl(url);
@@ -128,26 +130,83 @@ export default function BulkPage() {
     return () => {
       cancelled = true;
     };
-  }, [step, selected, rows, previewIdx, mapping, previewSide]);
+  }, [step, selected, rows, previewIdx, mapping, previewSide, photoMap]);
 
   const onFile = async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf);
       const sheet = wb.Sheets[wb.SheetNames[0]];
-      const data = XLSX.utils.sheet_to_json<Record<string, string>>(sheet, { defval: "" });
+      // raw:false so numbers (1,2,3) become strings "1","2","3" for photo filename matching
+      const data = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+        defval: "",
+        raw: false,
+      });
       if (!data.length) {
         toast.error("File is empty");
         return;
       }
-      setHeaders(Object.keys(data[0]));
-      setRows(data);
+      // Normalize every cell to string (Excel may still yield mixed types)
+      const normalized = data.map((row) => {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(row)) {
+          out[k] = v == null ? "" : String(v).trim();
+        }
+        return out;
+      });
+      setHeaders(Object.keys(normalized[0]));
+      setRows(normalized);
       setFileName(file.name);
       // Stay on step 2 so user can upload photos and see match results before Next
-      toast.success(`${data.length} rows loaded — upload photos below if needed`);
+      toast.success(`${normalized.length} rows loaded — upload photos below if needed`);
     } catch {
       toast.error("Failed to parse file");
     }
+  };
+
+  /** Resolve CSV photo column name from mapping or headers */
+  const resolvePhotoCol = (
+    csvHeaders: string[],
+    fieldMap: Record<string, string | null>
+  ): string | null => {
+    // Prefer explicit design-field mapping for Photo / photo / PHOTO / Image
+    for (const key of Object.keys(fieldMap)) {
+      if (/^(photo|image|picture|pic)$/i.test(key) && fieldMap[key]) {
+        return fieldMap[key];
+      }
+    }
+    // Fallback: any CSV header that looks like a photo column
+    return (
+      csvHeaders.find((h) => /photo|image|picture|pic/i.test(h)) ||
+      null
+    );
+  };
+
+  /** Normalize a photo value from CSV (e.g. "1", "jamil.jpg", "Jamil") → lookup keys */
+  const photoLookupKeys = (raw: string): string[] => {
+    const key = String(raw ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, "");
+    if (!key) return [];
+    const keyNoExt = key.replace(/\.(jpe?g|png|webp|gif)$/i, "");
+    const keys = [key, keyNoExt];
+    // Also try common extensions so "1" matches "1.jpg"
+    for (const ext of [".jpg", ".jpeg", ".png", ".webp", ".gif"]) {
+      if (!key.endsWith(ext)) keys.push(keyNoExt + ext);
+    }
+    return keys;
+  };
+
+  /** Find dataURL in photoMap for a CSV photo value */
+  const resolvePhotoSrc = (
+    raw: string,
+    map: Record<string, string>
+  ): string | null => {
+    for (const k of photoLookupKeys(raw)) {
+      if (map[k]) return map[k];
+    }
+    return null;
   };
 
   const computePhotoMatches = (
@@ -156,12 +215,7 @@ export default function BulkPage() {
     map: Record<string, string>,
     fieldMap: Record<string, string | null>
   ) => {
-    const photoCol =
-      fieldMap["Photo"] ||
-      fieldMap["photo"] ||
-      fieldMap["PHOTO"] ||
-      csvHeaders.find((h) => /photo|image|picture|pic/i.test(h)) ||
-      null;
+    const photoCol = resolvePhotoCol(csvHeaders, fieldMap);
 
     const needed = new Set<string>();
     let matched = 0;
@@ -176,12 +230,10 @@ export default function BulkPage() {
           missingList.push("(empty)");
           continue;
         }
-        const key = raw.toLowerCase().replace(/\s+/g, "");
-        const keyNoExt = key.replace(/\.(jpe?g|png|webp|gif)$/i, "");
-        if (map[key] || map[keyNoExt]) {
+        const src = resolvePhotoSrc(raw, map);
+        if (src) {
           matched++;
-          needed.add(key);
-          needed.add(keyNoExt);
+          for (const k of photoLookupKeys(raw)) needed.add(k);
         } else {
           missing++;
           missingList.push(raw);
@@ -189,7 +241,7 @@ export default function BulkPage() {
       }
     }
 
-    // Extra = photo keys that are not referenced by any row (count unique base names)
+    // Extra = photo keys not referenced by any row
     const photoBases = new Set<string>();
     for (const k of Object.keys(map)) {
       const base = k.replace(/\.(jpe?g|png|webp|gif)$/i, "");
@@ -198,29 +250,43 @@ export default function BulkPage() {
     let extra = 0;
     const extraList: string[] = [];
     for (const base of photoBases) {
-      if (!needed.has(base) && !needed.has(base + ".jpg") && !needed.has(base + ".jpeg") && !needed.has(base + ".png")) {
-        // check if any needed key matches this base
-        let used = false;
-        for (const n of needed) {
-          if (n === base || n.replace(/\.(jpe?g|png|webp|gif)$/i, "") === base) {
-            used = true;
-            break;
-          }
+      let used = false;
+      for (const n of needed) {
+        if (n === base || n.replace(/\.(jpe?g|png|webp|gif)$/i, "") === base) {
+          used = true;
+          break;
         }
-        if (!used) {
-          extra++;
-          extraList.push(base);
-        }
+      }
+      if (!used) {
+        extra++;
+        extraList.push(base);
       }
     }
 
     setPhotoMatchStats({ matched, missing, extra });
-    return { matched, missing, extra, missingList: missingList.slice(0, 20), extraList: extraList.slice(0, 20), photoCol };
+    return {
+      matched,
+      missing,
+      extra,
+      missingList: missingList.slice(0, 20),
+      extraList: extraList.slice(0, 20),
+      photoCol,
+    };
   };
 
   const downloadSample = () => {
-    const cols = uniqueTitles.length ? uniqueTitles : ["Name", "ID", "Department"];
-    const sample = cols.map((c, i) => (i === 0 ? "Jamil Akter" : i === 1 ? "101" : `Sample ${c}`));
+    const cols = uniqueTitles.length
+      ? uniqueTitles
+      : ["Photo", "Name", "class", "roll", "session"];
+    // Sample: Photo column uses bare names / numbers that match ZIP filenames (jamil.jpg, 1.jpg, …)
+    const sample = cols.map((c) => {
+      if (/photo|image|picture|pic/i.test(c)) return "jamil";
+      if (/name/i.test(c)) return "Jamil Akter";
+      if (/class/i.test(c)) return "10";
+      if (/roll/i.test(c)) return "101";
+      if (/session/i.test(c)) return "2024-25";
+      return `Sample ${c}`;
+    });
     const csv = [cols.join(","), sample.join(",")].join("\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
@@ -228,40 +294,123 @@ export default function BulkPage() {
     a.click();
   };
 
+  /**
+   * Apply matched student photos onto photo placeholders on a live Fabric canvas.
+   * Placeholders may be: image (src), circle, or rect (isPhoto / fieldTitle Photo).
+   */
+  const applyPhotosToCanvas = async (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    canvas: any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    fabricLib: any,
+    row: Record<string, string>
+  ) => {
+    const photoCol = resolvePhotoCol(headers, mapping);
+    if (!photoCol) return;
+    const rawName = String(row[photoCol] ?? "").trim();
+    if (!rawName) return;
+    const src = resolvePhotoSrc(rawName, photoMap);
+    if (!src) return;
+
+    const objects = canvas.getObjects() as Array<{
+      type?: string;
+      data?: { fieldTitle?: string; isPhoto?: boolean };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      set: (key: string, val: unknown) => void;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      [key: string]: any;
+    }>;
+
+    const loadImageEl = (url: string) =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+
+    for (const obj of objects) {
+      const ft = (obj.data?.fieldTitle || "").toLowerCase().trim();
+      const isPhotoPlaceholder =
+        obj.data?.isPhoto === true ||
+        ft === "photo" ||
+        ft === "image" ||
+        ft === "picture" ||
+        ft === "pic";
+      if (!isPhotoPlaceholder) continue;
+
+      try {
+        if (obj.type === "image") {
+          // Replace image source via Fabric helper if available
+          const imgEl = await loadImageEl(src);
+          if (typeof obj.setElement === "function") {
+            obj.setElement(imgEl);
+          } else {
+            obj.set("src", src);
+            if (obj._element) obj._element = imgEl;
+          }
+          obj.set("dirty", true);
+        } else if (obj.type === "circle" || obj.type === "rect") {
+          const imgEl = await loadImageEl(src);
+          const scaleX = obj.scaleX || 1;
+          const scaleY = obj.scaleY || 1;
+          let shapeW: number;
+          let shapeH: number;
+          if (obj.type === "circle") {
+            const r = (obj.radius || 50) * 2;
+            shapeW = r * scaleX;
+            shapeH = r * scaleY;
+          } else {
+            shapeW = (obj.width || 100) * scaleX;
+            shapeH = (obj.height || 100) * scaleY;
+          }
+          // Cover-fit scale so image fills the shape
+          const cover = Math.max(shapeW / imgEl.width, shapeH / imgEl.height);
+          const scaledW = imgEl.width * cover;
+          const scaledH = imgEl.height * cover;
+          // Pattern works in unscaled object coords
+          const localW =
+            obj.type === "circle" ? (obj.radius || 50) * 2 : obj.width || 100;
+          const localH =
+            obj.type === "circle" ? (obj.radius || 50) * 2 : obj.height || 100;
+          const localCover = Math.max(localW / imgEl.width, localH / imgEl.height);
+          const pattern = new fabricLib.Pattern({
+            source: imgEl,
+            repeat: "no-repeat",
+            offsetX: (localW - imgEl.width * localCover) / 2,
+            offsetY: (localH - imgEl.height * localCover) / 2,
+            patternTransform: [localCover, 0, 0, localCover, 0, 0],
+          });
+          obj.set("fill", pattern);
+          obj.set("dirty", true);
+        }
+      } catch (err) {
+        console.warn("Failed to apply photo to object", err);
+      }
+    }
+  };
+
   const renderSidePng = async (
-    fabric: typeof import("fabric"),
+    fabricMod: { fabric: typeof import("fabric").fabric },
     designRaw: Record<string, unknown>,
     row: Record<string, string>,
     w: number,
     h: number
   ) => {
-    let design = applyRowToDesign(designRaw, row, mapping) as {
-      objects?: Array<{ type?: string; src?: string; data?: { fieldTitle?: string; isPhoto?: boolean }; fill?: unknown }>;
-    };
-    // Match Photo field → ZIP image
-    const photoCol = mapping["Photo"] || mapping["photo"] || mapping["PHOTO"];
-    if (photoCol && row[photoCol] && design.objects) {
-      const rawName = String(row[photoCol]).trim();
-      const key = rawName.toLowerCase().replace(/\s+/g, "");
-      const keyNoExt = key.replace(/\.(jpe?g|png|webp|gif)$/i, "");
-      const src = photoMap[key] || photoMap[keyNoExt];
-      if (src) {
-        for (const obj of design.objects) {
-          const ft = (obj.data?.fieldTitle || "").toLowerCase();
-          if (obj.data?.isPhoto || ft === "photo" || ft === "image") {
-            if (obj.type === "image") obj.src = src;
-          }
-        }
-      }
-    }
+    const { fabric } = fabricMod;
+    const design = applyRowToDesign(designRaw, row, mapping);
     const el = document.createElement("canvas");
-    const c = new fabric.fabric.Canvas(el, { width: w, height: h, backgroundColor: "#fff" });
+    const c = new fabric.Canvas(el, { width: w, height: h, backgroundColor: "#fff" });
     await new Promise<void>((resolve) => {
       c.loadFromJSON(design, () => {
         c.renderAll();
         resolve();
       });
     });
+    // Apply student photos onto circle/rect/image photo placeholders
+    await applyPhotosToCanvas(c, fabric, row);
+    c.renderAll();
     const png = c.toDataURL({ format: "png", multiplier: 1 });
     c.dispose();
     return png;
@@ -442,7 +591,7 @@ export default function BulkPage() {
               <div className="space-y-2 pt-4 border-t border-border">
                 <p className="text-sm font-medium">Student Photos (ZIP)</p>
                 <p className="text-xs text-muted-foreground">
-                  Filenames must match the Photo column in CSV (e.g. jamil.jpg)
+                  Filenames must match the Photo column in CSV — e.g. CSV has 1 / jamil → ZIP has 1.jpg / jamil.jpg (extension optional in CSV)
                 </p>
                                 <label className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-8 cursor-pointer hover:bg-muted/50">
                   <FileUp className="h-6 w-6 text-muted-foreground" />
