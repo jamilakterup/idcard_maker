@@ -71,6 +71,8 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         selection: true,
         preserveObjectStacking: true,
         stopContextMenu: true,
+        // Keep 1 CSS pixel = 1 design pixel so export size matches editor layout
+        enableRetinaScaling: false,
       });
       fabricRef.current = fc;
 
@@ -527,7 +529,19 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         rounded?: boolean;
         radiusPx?: number;
       };
-      const dataUrl = c.toDataURL({ format: "png", multiplier: 1, enableRetinaScaling: false });
+      // Export at exact design resolution (widthPx × heightPx) — same layout as editor
+      c.setViewportTransform([1, 0, 0, 1, 0, 0]);
+      c.setZoom(1);
+      c.renderAll();
+      const dataUrl = c.toDataURL({
+        format: "png",
+        multiplier: 1,
+        enableRetinaScaling: false,
+        left: 0,
+        top: 0,
+        width: cfg.widthPx,
+        height: cfg.heightPx,
+      });
       const radiusPx = detail.radiusPx ?? 0;
       if (!detail.rounded || radiusPx <= 0) {
         detail.resolve(dataUrl);

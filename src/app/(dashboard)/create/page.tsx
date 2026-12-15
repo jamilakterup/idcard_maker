@@ -245,7 +245,16 @@ export default function CreatePage() {
       const el = document.createElement("canvas");
       el.width = viewport.width;
       el.height = viewport.height;
-      await page.render({ canvasContext: el.getContext("2d")!, viewport, canvas: el }).promise;
+      const context = el.getContext("2d");
+
+      if (!context) {
+        throw new Error("Unable to create canvas context");
+      }
+
+      await page.render({
+        canvasContext: context,
+        viewport,
+      }).promise;
       // Upload rendered PNG so it persists
       const dataUrl = el.toDataURL("image/png");
       try {
@@ -905,7 +914,7 @@ export default function CreatePage() {
                 className="h-8 text-xs"
                 value={qrText}
                 onChange={(e) => setQrText(e.target.value)}
-                placeholder="https://yoursite.com or any text"
+                placeholder="name: , roll: , address:  OR  https://..."
               />
               <div className="flex gap-1">
                 <Button
@@ -935,7 +944,7 @@ export default function CreatePage() {
                 </Button>
               </div>
               <p className="text-[10px] text-muted-foreground">
-                Type your link/text, then click QR tool to add, or select an existing QR and Update.
+                Link/text, or dynamic: name: , roll: , address: — bulk fills values from CSV columns.
               </p>
             </div>
 

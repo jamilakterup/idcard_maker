@@ -101,3 +101,96 @@ export function applyRowToDesign(
   }
   return clone;
 }
+
+/**
+ * Fill a QR content template from a CSV row.
+ *
+ * Template examples:
+ *   "name: , roll: , address:"
+ *   "name:, roll:, contact:"
+ *   "name: \nroll: \naddress:"
+ *
+ * Becomes (values from CSV columns Name/name, roll, address):
+ *   "name: jamil\nroll: 10\naddress: rajshahi"
+ *
+ * Static links (no "label:" patterns) are returned unchanged.
+ * Values already present after ":" are kept if CSV has no matching column.
+ */
+export function fillQrContentTemplate(
+  template: string,
+  row: Record<string, string>,
+  csvHeaders: string[],
+  mapping: Record<string, string | null> = {}
+): string {
+  if (!template || !template.trim()) return template;
+
+  // Build lowercase header → actual header lookup
+  const headerByNorm = new Map<string, string>();
+  for (const h of csvHeaders) {
+    headerByNorm.set(h.trim().toLowerCase().replace(/\s+/g, ""), h);
+  }
+  // Also allow mapping values (design field → csv col) as extra aliases
+  for (const [ft, col] of Object.entries(mapping)) {
+    if (col) {
+      headerByNorm.set(ft.trim().toLowerCase().replace(/\s+/g, ""), col);
+    }
+  }
+
+  const resolveValue = (label: string): string | null => {
+    const norm = label.trim().toLowerCase().replace(/\s+/g, "");
+    if (!norm) return null;
+    // Direct header match
+    const col =
+      headerByNorm.get(norm) ||
+      csvHeaders.find((h) => h.trim().toLowerCase() === label.trim().toLowerCase()) ||
+      null;
+    if (!col) return null;
+    const v = row[col];
+    if (v === undefined || v === null) return null;
+    const s = String(v).trim();
+    return s === "" ? null : s;
+  };
+
+  // Detect "label: value" segments (comma or newline separated)
+  // If the template has no such pattern, treat as static (link / plain text)
+  const hasLabelPattern = /[A-Za-z][A-Za-z0-9_\s]*\s*:/.test(template);
+  if (!hasLabelPattern) return template;
+
+  // Prefer splitting on newlines if present, else on commas
+  const useNewlines = /\r?\n/.test(template);
+  const parts = useNewlines
+    ? template.split(/\r?\n/)
+    : template.split(",");
+
+  const filled: string[] = [];
+  let anyFilled = false;
+
+  for (const part of parts) {
+    const m = part.match(/^\s*([^:]+):\s*(.*)$/);
+    if (!m) {
+      // Keep non label: segments as-is (trim only outer)
+      const t = part.trim();
+      if (t) filled.push(t);
+      continue;
+    }
+    const label = m[1].trim();
+    const existing = (m[2] || "").trim();
+    const fromCsv = resolveValue(label);
+    if (fromCsv !== null) {
+      filled.push(`${label}: ${fromCsv}`);
+      anyFilled = true;
+    } else if (existing) {
+      filled.push(`${label}: ${existing}`);
+    } else {
+      filled.push(`${label}:`);
+    }
+  }
+
+  if (!anyFilled && !useNewlines) {
+    // Nothing matched CSV — return original template unchanged
+    return template;
+  }
+
+  // Output one field per line for clean QR payload
+  return filled.join("\n");
+}

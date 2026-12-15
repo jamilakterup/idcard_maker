@@ -6,7 +6,12 @@ import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { templateService } from "@/services/template.service";
-import { extractFieldsFromDesign, autoMapHeaders, applyRowToDesign } from "@/lib/bulk/mapping";
+import {
+  extractFieldsFromDesign,
+  autoMapHeaders,
+  applyRowToDesign,
+  fillQrContentTemplate,
+} from "@/lib/bulk/mapping";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { jsPDF } from "jspdf";
@@ -118,6 +123,7 @@ export default function BulkPage() {
           });
         });
         await applyPhotosToCanvas(c, fabric, rows[previewIdx]);
+        await applyQrToCanvas(c, fabric, rows[previewIdx]);
         c.renderAll();
         const url = c.toDataURL({ format: "png", multiplier: 0.5 });
         c.dispose();
@@ -342,34 +348,44 @@ export default function BulkPage() {
 
       try {
         if (obj.type === "image") {
-          // Replace image source via Fabric helper if available
-          const imgEl = await loadImageEl(src);
-          if (typeof obj.setElement === "function") {
-            obj.setElement(imgEl);
-          } else {
-            obj.set("src", src);
-            if (obj._element) obj._element = imgEl;
-          }
-          obj.set("dirty", true);
+          // Replace while preserving on-canvas display size (avoid zoom)
+          const displayW = (obj.width || 1) * (obj.scaleX || 1);
+          const displayH = (obj.height || 1) * (obj.scaleY || 1);
+          const left = obj.left;
+          const top = obj.top;
+          const angle = obj.angle || 0;
+          const name = obj.name;
+          const data = { ...(obj.data || {}) };
+          await new Promise<void>((resolve, reject) => {
+            fabricLib.Image.fromURL(
+              src,
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              (img: any) => {
+                if (!img) {
+                  reject(new Error("photo load failed"));
+                  return;
+                }
+                img.set({
+                  left,
+                  top,
+                  angle,
+                  name,
+                  scaleX: displayW / (img.width || 1),
+                  scaleY: displayH / (img.height || 1),
+                  data,
+                  originX: obj.originX || "left",
+                  originY: obj.originY || "top",
+                });
+                canvas.remove(obj);
+                canvas.add(img);
+                resolve();
+              },
+              { crossOrigin: "anonymous" }
+            );
+          });
         } else if (obj.type === "circle" || obj.type === "rect") {
           const imgEl = await loadImageEl(src);
-          const scaleX = obj.scaleX || 1;
-          const scaleY = obj.scaleY || 1;
-          let shapeW: number;
-          let shapeH: number;
-          if (obj.type === "circle") {
-            const r = (obj.radius || 50) * 2;
-            shapeW = r * scaleX;
-            shapeH = r * scaleY;
-          } else {
-            shapeW = (obj.width || 100) * scaleX;
-            shapeH = (obj.height || 100) * scaleY;
-          }
-          // Cover-fit scale so image fills the shape
-          const cover = Math.max(shapeW / imgEl.width, shapeH / imgEl.height);
-          const scaledW = imgEl.width * cover;
-          const scaledH = imgEl.height * cover;
-          // Pattern works in unscaled object coords
+          // Pattern is in object-local (unscaled) coordinates
           const localW =
             obj.type === "circle" ? (obj.radius || 50) * 2 : obj.width || 100;
           const localH =
@@ -391,6 +407,90 @@ export default function BulkPage() {
     }
   };
 
+  /**
+   * Regenerate QR images on the canvas using template in data.qrContent
+   * filled with the current CSV row (e.g. "name: , roll:" → "name: jamil\nroll: 10").
+   * IMPORTANT: preserves on-canvas display size so download is not "zoomed".
+   */
+  const applyQrToCanvas = async (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    canvas: any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    fabricLib: any,
+    row: Record<string, string>
+  ) => {
+    const objects = [...canvas.getObjects()] as Array<{
+      type?: string;
+      data?: { isQr?: boolean; qrContent?: string; fieldTitle?: string };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      [key: string]: any;
+    }>;
+
+    let QRCode: { toDataURL: (text: string, opts?: object) => Promise<string> };
+    try {
+      QRCode = (await import("qrcode")).default;
+    } catch {
+      console.warn("qrcode package not available");
+      return;
+    }
+
+    for (const obj of objects) {
+      if (!obj.data?.isQr || obj.type !== "image") continue;
+      const template = (obj.data.qrContent || "").trim();
+      if (!template) continue;
+
+      const filled = fillQrContentTemplate(template, row, headers, mapping);
+      const payload = filled || template;
+
+      try {
+        // Preserve current on-canvas size (scale * width/height)
+        const displayW = (obj.width || 1) * (obj.scaleX || 1);
+        const displayH = (obj.height || 1) * (obj.scaleY || 1);
+        const left = obj.left;
+        const top = obj.top;
+        const angle = obj.angle || 0;
+        const name = obj.name;
+        const data = { ...(obj.data || {}), isQr: true, qrContent: template, qrFilled: payload };
+
+        const dataUrl = await QRCode.toDataURL(payload, {
+          width: Math.max(256, Math.round(Math.max(displayW, displayH) * 2)),
+          margin: 1,
+          errorCorrectionLevel: "M",
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          fabricLib.Image.fromURL(
+            dataUrl,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (img: any) => {
+              if (!img) {
+                reject(new Error("QR image load failed"));
+                return;
+              }
+              img.set({
+                left,
+                top,
+                angle,
+                name,
+                scaleX: displayW / (img.width || 1),
+                scaleY: displayH / (img.height || 1),
+                data,
+                originX: obj.originX || "left",
+                originY: obj.originY || "top",
+              });
+              canvas.remove(obj);
+              canvas.add(img);
+              resolve();
+            },
+            { crossOrigin: "anonymous" }
+          );
+        });
+      } catch (err) {
+        console.warn("Failed to apply QR content", err);
+      }
+    }
+  };
+
   const renderSidePng = async (
     fabricMod: { fabric: typeof import("fabric").fabric },
     designRaw: Record<string, unknown>,
@@ -401,7 +501,15 @@ export default function BulkPage() {
     const { fabric } = fabricMod;
     const design = applyRowToDesign(designRaw, row, mapping);
     const el = document.createElement("canvas");
-    const c = new fabric.Canvas(el, { width: w, height: h, backgroundColor: "#fff" });
+    // Match editor export: logical pixels, no retina doubling (avoids "zoomed" output)
+    const c = new fabric.Canvas(el, {
+      width: w,
+      height: h,
+      backgroundColor: "#fff",
+      enableRetinaScaling: false,
+      // @ts-expect-error fabric option
+      devicePixelRatio: 1,
+    });
     await new Promise<void>((resolve) => {
       c.loadFromJSON(design, () => {
         c.renderAll();
@@ -410,8 +518,10 @@ export default function BulkPage() {
     });
     // Apply student photos onto circle/rect/image photo placeholders
     await applyPhotosToCanvas(c, fabric, row);
+    // Fill dynamic QR content from CSV row and regenerate QR images (size-preserving)
+    await applyQrToCanvas(c, fabric, row);
     c.renderAll();
-    const png = c.toDataURL({ format: "png", multiplier: 1 });
+    const png = c.toDataURL({ format: "png", multiplier: 1, enableRetinaScaling: false });
     c.dispose();
     return png;
   };
@@ -428,11 +538,22 @@ export default function BulkPage() {
         heightPx?: number;
         widthMm?: number;
         heightMm?: number;
+        dpi?: number;
       };
       const w = cfg.widthPx || 638;
       const h = cfg.heightPx || 1011;
-      const wMm = cfg.widthMm || 53.98;
-      const hMm = cfg.heightMm || 85.6;
+      // Prefer stored mm; if aspect ratio drifts from pixels, derive mm from px @ dpi
+      const dpi = cfg.dpi || 300;
+      let wMm = cfg.widthMm || 53.98;
+      let hMm = cfg.heightMm || 85.6;
+      if (w > 0 && h > 0) {
+        const pxRatio = w / h;
+        const mmRatio = wMm / hMm;
+        if (Math.abs(pxRatio - mmRatio) > 0.02) {
+          // Keep widthMm, fix heightMm to match canvas aspect (prevents stretched/zoomed look)
+          hMm = Math.round(((wMm * h) / w) * 100) / 100;
+        }
+      }
       const orient = w >= h ? "landscape" : "portrait";
       const pdf = new jsPDF({ orientation: orient, unit: "mm", format: [wMm, hMm] });
 
