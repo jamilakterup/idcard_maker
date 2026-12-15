@@ -177,7 +177,6 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
                 getSrc?: () => string;
               };
               try {
-                // @ts-expect-error fabric internal
                 if (img._element) img._element.crossOrigin = "anonymous";
               } catch { /* ignore */ }
               try {
