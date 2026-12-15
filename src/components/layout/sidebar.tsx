@@ -12,7 +12,6 @@ const userNav = [
   { href: "/create", label: "Create ID Card", icon: CreditCard },
   { href: "/templates", label: "My Templates", icon: FolderOpen },
   { href: "/bulk", label: "Bulk Generate", icon: CreditCard },
-  { href: "/dashboard#recent", label: "Recent Projects", icon: Clock },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 

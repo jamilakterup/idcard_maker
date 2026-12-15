@@ -456,7 +456,7 @@ export default function CreatePage() {
   };
 
 
-    const loadTid = searchParams.get("template") || searchParams.get("use");
+  const loadTid = searchParams.get("template") || searchParams.get("use");
   const isText = selectedType === "i-text" || selectedType === "text";
   const isImage = selectedType === "image";
   const isShape = selectedType === "rect" || selectedType === "circle" || selectedType === "line";
@@ -493,7 +493,7 @@ export default function CreatePage() {
       <div className="flex h-full flex-col overflow-hidden">
         <Header title="ID Card Editor" />
         <div className="flex-1 overflow-y-auto">
-          <SizeSetup onDone={() => {}} />
+          <SizeSetup onDone={() => { }} />
         </div>
       </div>
     );
@@ -543,19 +543,7 @@ export default function CreatePage() {
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setZoom(Math.min(200, zoom + 10))}><ZoomIn className="h-3.5 w-3.5" /></Button>
               <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!canUndo} onClick={() => window.dispatchEvent(new Event("editor:undo"))}><Undo className="h-3.5 w-3.5" /></Button>
               <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!canRedo} onClick={() => window.dispatchEvent(new Event("editor:redo"))}><Redo className="h-3.5 w-3.5" /></Button>
-              <div className="flex items-center gap-1.5 px-1" title="Card corner radius">
-                <span className="text-[10px] text-muted-foreground whitespace-nowrap">Radius</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={48}
-                  step={1}
-                  value={cornerRadius}
-                  onChange={(e) => setCornerRadius(parseInt(e.target.value, 10))}
-                  className="w-16 accent-primary h-1"
-                />
-                <span className="text-[10px] text-muted-foreground w-6 tabular-nums">{cornerRadius}</span>
-              </div>
+
               <Button
                 variant="outline"
                 size="sm"
