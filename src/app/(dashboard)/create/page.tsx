@@ -2,6 +2,7 @@
 
 import { useRef, useState, useCallback, useEffect } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,6 +75,7 @@ export default function CreatePage() {
 
   const searchParams = useSearchParams();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [loadingTemplate, setLoadingTemplate] = useState(false);
   /** Card corner radius in px for export/preview (0 = square) */
   const [cornerRadius, setCornerRadius] = useState(16);
@@ -206,7 +208,7 @@ export default function CreatePage() {
     try {
       toast.info("Uploading image…");
       const url = await uploadImageFile(f);
-      const abs = url.startsWith("http") ? url : `${window.location.origin}${url}`;
+      const abs = url.startsWith("http") || url.startsWith("data:") ? url : `${window.location.origin}${url}`;
       window.dispatchEvent(new CustomEvent("editor:add-image", { detail: { dataUrl: abs } }));
       toast.success("Image added");
     } catch (err) {
@@ -222,7 +224,7 @@ export default function CreatePage() {
     try {
       toast.info("Uploading background…");
       const url = await uploadImageFile(f);
-      const abs = url.startsWith("http") ? url : `${window.location.origin}${url}`;
+      const abs = url.startsWith("http") || url.startsWith("data:") ? url : `${window.location.origin}${url}`;
       window.dispatchEvent(new CustomEvent("editor:set-bg", { detail: { dataUrl: abs } }));
       toast.success("Background applied");
     } catch (err) {
@@ -261,7 +263,7 @@ export default function CreatePage() {
         const permanent = await uploadImageFile(
           new File([await (await fetch(dataUrl)).blob()], "bg-pdf.png", { type: "image/png" })
         );
-        const abs = permanent.startsWith("http") ? permanent : `${window.location.origin}${permanent}`;
+        const abs = permanent.startsWith("http") || permanent.startsWith("data:") ? permanent : `${window.location.origin}${permanent}`;
         window.dispatchEvent(new CustomEvent("editor:set-bg", { detail: { dataUrl: abs } }));
       } catch {
         window.dispatchEvent(new CustomEvent("editor:set-bg", { detail: { dataUrl } }));
@@ -348,6 +350,8 @@ export default function CreatePage() {
         if (id) setTemplateId(id);
         toast.success("Template saved ✓");
       }
+      // Refresh templates list so new/updated template appears without manual refresh
+      await queryClient.invalidateQueries({ queryKey: ["templates"] });
       syncDynamicFieldsFromDesigns(front, back);
       setDirty(false);
     } catch (err: unknown) {
@@ -1072,7 +1076,7 @@ export default function CreatePage() {
           try {
             toast.info("Uploading…");
             const url = await uploadImageFile(f);
-            const abs = url.startsWith("http") ? url : `${window.location.origin}${url}`;
+            const abs = url.startsWith("http") || url.startsWith("data:") ? url : `${window.location.origin}${url}`;
             window.dispatchEvent(
               new CustomEvent("editor:fill-shape", { detail: { dataUrl: abs } })
             );

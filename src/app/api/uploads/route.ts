@@ -7,6 +7,10 @@ import { success, error } from "@/lib/http/api-response";
 
 export const runtime = "nodejs";
 
+// Vercel serverless has a read-only filesystem (except /tmp which is ephemeral).
+// On Vercel we return a data URL so images persist inside MongoDB template docs.
+const IS_VERCEL = !!process.env.VERCEL || process.env.FORCE_DATA_URL_UPLOAD === "true";
+
 const MAX_BYTES = 8 * 1024 * 1024; // 8MB
 const ALLOWED = new Set([
   "image/png",
@@ -15,6 +19,13 @@ const ALLOWED = new Set([
   "image/webp",
   "image/gif",
 ]);
+
+function extFromMime(mime: string): string {
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  return "jpg";
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -32,24 +43,46 @@ export async function POST(req: NextRequest) {
       return error("File too large (max 8MB)", 400);
     }
 
-    const ext =
-      file.type === "image/png"
-        ? "png"
-        : file.type === "image/webp"
-          ? "webp"
-          : file.type === "image/gif"
-            ? "gif"
-            : "jpg";
-
-    const dir = path.join(process.cwd(), "public", "uploads", session.id);
-    await mkdir(dir, { recursive: true });
-    const filename = `${randomUUID()}.${ext}`;
-    const filepath = path.join(dir, filename);
     const buffer = Buffer.from(await file.arrayBuffer());
-    await writeFile(filepath, buffer);
+    const mime = file.type || "image/png";
+    const ext = extFromMime(mime);
 
-    const url = `/uploads/${session.id}/${filename}`;
-    return success({ url, filename, size: file.size, mime: file.type });
+    // On Vercel (or when forced): return base64 data URL — works everywhere,
+    // images are stored inside the template JSON in MongoDB.
+    if (IS_VERCEL) {
+      const b64 = buffer.toString("base64");
+      const dataUrl = `data:${mime};base64,${b64}`;
+      return success({
+        url: dataUrl,
+        filename: `${randomUUID()}.${ext}`,
+        size: file.size,
+        mime,
+        storage: "data-url",
+      });
+    }
+
+    // Local / self-hosted: write to public/uploads
+    try {
+      const dir = path.join(process.cwd(), "public", "uploads", session.id);
+      await mkdir(dir, { recursive: true });
+      const filename = `${randomUUID()}.${ext}`;
+      const filepath = path.join(dir, filename);
+      await writeFile(filepath, buffer);
+      const url = `/uploads/${session.id}/${filename}`;
+      return success({ url, filename, size: file.size, mime, storage: "filesystem" });
+    } catch (fsErr) {
+      // Filesystem failed (e.g. read-only host) — fall back to data URL
+      console.warn("Filesystem upload failed, falling back to data URL:", fsErr);
+      const b64 = buffer.toString("base64");
+      const dataUrl = `data:${mime};base64,${b64}`;
+      return success({
+        url: dataUrl,
+        filename: `${randomUUID()}.${ext}`,
+        size: file.size,
+        mime,
+        storage: "data-url-fallback",
+      });
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg === "UNAUTHORIZED") return error("Authentication required", 401);

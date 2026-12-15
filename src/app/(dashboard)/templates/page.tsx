@@ -12,9 +12,12 @@ import Swal from "sweetalert2";
 
 export default function TemplatesPage() {
   const qc = useQueryClient();
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ["templates"],
     queryFn: () => templateService.getAll(),
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
   const del = useMutation({
     mutationFn: (id: string) => templateService.delete(id),

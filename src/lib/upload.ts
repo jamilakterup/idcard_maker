@@ -1,4 +1,4 @@
-/** Upload image File or dataURL to /api/uploads, returns permanent public URL */
+/** Upload image File or dataURL to /api/uploads, returns permanent public URL or data URL */
 
 export async function uploadImageFile(file: File): Promise<string> {
   const form = new FormData();
@@ -16,6 +16,18 @@ export async function uploadImageFile(file: File): Promise<string> {
 }
 
 export async function uploadDataUrl(dataUrl: string, filename = "image.png"): Promise<string> {
+  // Already a data URL — can return as-is (no re-upload needed on Vercel)
+  if (dataUrl.startsWith("data:")) {
+    // Still upload so server can normalize / store if filesystem is available
+    try {
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], filename, { type: blob.type || "image/png" });
+      return await uploadImageFile(file);
+    } catch {
+      return dataUrl;
+    }
+  }
   const res = await fetch(dataUrl);
   const blob = await res.blob();
   const file = new File([blob], filename, { type: blob.type || "image/png" });
@@ -33,14 +45,20 @@ export async function persistFabricImageSources(
 
   const persistSrc = async (src?: string): Promise<string | undefined> => {
     if (!src) return src;
-    if (src.startsWith("/uploads/") || src.startsWith("http://") || src.startsWith("https://")) {
+    // Already permanent path or data URL (data URLs are OK — stored in MongoDB)
+    if (
+      src.startsWith("/uploads/") ||
+      src.startsWith("http://") ||
+      src.startsWith("https://") ||
+      src.startsWith("data:")
+    ) {
       return src;
     }
-    if (src.startsWith("data:")) {
+    if (src.startsWith("blob:")) {
       try {
         return await uploadDataUrl(src);
       } catch {
-        return src; // keep data url as fallback
+        return src;
       }
     }
     return src;
