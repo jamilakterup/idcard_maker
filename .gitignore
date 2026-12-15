@@ -12,3 +12,5 @@ coverage/
 public/uploads/*
 !public/uploads/.gitkeep
 public/uploads/*
+
+.vercel
