@@ -14,8 +14,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning>
       <body className={`${inter.variable} font-sans`}>
-        <Analytics />
         <Providers>{children}</Providers>
+        <Analytics />
       </body>
     </html>
   );
