@@ -1,6 +1,9 @@
 /**
  * Simple in-memory rate limiter for auth endpoints.
  * For production at scale, replace with Redis.
+ *
+ * Development: very high limits so local testing is not blocked.
+ * Production: sensible limits to reduce brute-force risk.
  */
 
 interface Bucket {
@@ -10,11 +13,20 @@ interface Bucket {
 
 const buckets = new Map<string, Bucket>();
 
+const isDev =
+  process.env.NODE_ENV === "development" ||
+  process.env.DISABLE_RATE_LIMIT === "true";
+
 export function rateLimit(
   key: string,
   limit: number,
   windowMs: number
 ): { allowed: boolean; remaining: number; retryAfterMs: number } {
+  // Skip / almost unlimited in development
+  if (isDev) {
+    return { allowed: true, remaining: 9999, retryAfterMs: 0 };
+  }
+
   const now = Date.now();
   let bucket = buckets.get(key);
 
@@ -38,6 +50,11 @@ export function rateLimit(
     remaining: limit - bucket.count,
     retryAfterMs: 0,
   };
+}
+
+/** Clear all buckets (useful after deploy / tests) */
+export function clearRateLimits(): void {
+  buckets.clear();
 }
 
 /** Clean old buckets periodically */

@@ -28,8 +28,77 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     pushSideHistory, initSideHistory, undoSide, redoSide, setHistoryFlags,
   } = useEditorStore();
 
-  const serialize = (c: FabricCanvas) =>
-    JSON.stringify(c.toJSON(["name", "data", "clipPath", "rx", "ry"]));
+  /** Safe toJSON — Fabric crashes if an image object has null element/src */
+  const serialize = (c: FabricCanvas): string => {
+    try {
+      // Drop image objects that never finished loading (null src crashes toJSON)
+      const objects = c.getObjects().slice();
+      for (const o of objects) {
+        if (o.type === "image") {
+          const img = o as import("fabric").fabric.Image & {
+            getSrc?: () => string;
+            _element?: HTMLImageElement | null;
+            _originalElement?: HTMLImageElement | null;
+            src?: string;
+          };
+          let src = "";
+          try {
+            src = (typeof img.getSrc === "function" ? img.getSrc() : "") ||
+              img._originalElement?.src ||
+              img._element?.src ||
+              img.src ||
+              "";
+          } catch {
+            src = "";
+          }
+          if (!src) {
+            try {
+              c.remove(o);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+
+      // Broken backgroundImage also crashes toJSON on .src
+      const bg = (c as unknown as { backgroundImage?: unknown }).backgroundImage;
+      if (bg && typeof bg === "object") {
+        const b = bg as {
+          getSrc?: () => string;
+          _element?: HTMLImageElement | null;
+          _originalElement?: HTMLImageElement | null;
+          src?: string;
+        };
+        let src = "";
+        try {
+          src = (typeof b.getSrc === "function" ? b.getSrc() : "") ||
+            b._originalElement?.src ||
+            b._element?.src ||
+            b.src ||
+            "";
+        } catch {
+          src = "";
+        }
+        if (!src) {
+          try {
+            c.backgroundImage = undefined as unknown as import("fabric").fabric.Image;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+
+      return JSON.stringify(c.toJSON(["name", "data", "clipPath", "rx", "ry"]));
+    } catch (err) {
+      console.warn("Canvas serialize failed, returning empty design:", err);
+      return JSON.stringify({
+        version: "5.3.0",
+        objects: [],
+        background: "#ffffff",
+      });
+    }
+  };
 
   const pushHistory = useCallback(
     (c: FabricCanvas) => {
@@ -100,14 +169,25 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       if (stored && stored !== "{}" && stored.length > 20) {
         isRestoringRef.current = true;
         fc.loadFromJSON(stored, () => {
-          // ensure images load with CORS
-          fc!.getObjects().forEach((o) => {
+          // ensure images load with CORS; drop any that failed to resolve
+          fc!.getObjects().slice().forEach((o) => {
             if (o.type === "image") {
-              const img = o as import("fabric").fabric.Image;
+              const img = o as import("fabric").fabric.Image & {
+                _element?: HTMLImageElement | null;
+                getSrc?: () => string;
+              };
               try {
                 // @ts-expect-error fabric internal
                 if (img._element) img._element.crossOrigin = "anonymous";
               } catch { /* ignore */ }
+              try {
+                const src = typeof img.getSrc === "function" ? img.getSrc() : "";
+                if (!src && !img._element) {
+                  fc!.remove(o);
+                }
+              } catch {
+                try { fc!.remove(o); } catch { /* ignore */ }
+              }
             }
           });
           fc!.renderAll();

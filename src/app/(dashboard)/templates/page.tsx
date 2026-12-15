@@ -79,7 +79,7 @@ export default function TemplatesPage() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {templates.map((t) => (
               <Card key={t._id} className="overflow-hidden group">
-                <div className="relative aspect-[3/4] max-h-48 bg-muted flex items-center justify-center overflow-hidden">
+                <div className="relative aspect-[1.4] max-h-48 bg-muted flex items-center justify-center overflow-hidden">
                   {t.thumbnail ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img

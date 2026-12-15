@@ -15,7 +15,7 @@ const schema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const ip = req.headers.get("x-forwarded-for") || "unknown";
-    const rl = rateLimit(`login:${ip}`, 10, 15 * 60 * 1000); // 10 per 15 min
+    const rl = rateLimit(`login:${ip}`, 50, 60 * 60 * 1000); // 50 per 1 hour (prod); disabled in development
     if (!rl.allowed) {
       return error("Too many login attempts. Try again later.", 429);
     }
