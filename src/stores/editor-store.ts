@@ -26,8 +26,8 @@ export interface CanvasConfig {
 export interface TextStyle {
   fontFamily: string;
   fontSize: number;
-  fontWeight: string;
-  fontStyle: string;
+  fontWeight: string | number;
+  fontStyle: "" | "normal" | "italic" | "oblique";
   fill: string;
   textAlign: string;
   underline: boolean;

@@ -147,11 +147,14 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
           );
         }
         if (o.type === "i-text" || o.type === "text") {
+          const fs = o.fontStyle;
+          const fontStyle: "" | "normal" | "italic" | "oblique" =
+            fs === "italic" || fs === "oblique" || fs === "" ? fs : "normal";
           setTextStyle({
             fontFamily: o.fontFamily || "Inter, system-ui, sans-serif",
             fontSize: o.fontSize || 24,
             fontWeight: String(o.fontWeight || "normal"),
-            fontStyle: o.fontStyle || "normal",
+            fontStyle,
             fill: typeof o.fill === "string" ? o.fill : "#111111",
             textAlign: o.textAlign || "left",
             underline: !!o.underline,
@@ -230,14 +233,16 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       const fieldTitle = detail?.fieldTitle || "Name";
       const defaultText = detail?.defaultText || "Text";
       const isDynamic = detail?.isDynamic !== false;
+      const fontStyle: "" | "normal" | "italic" | "oblique" =
+        ts.fontStyle === "italic" || ts.fontStyle === "oblique" ? ts.fontStyle : "normal";
       const t = new fabric.IText(defaultText, {
         left: cfg.widthPx / 2 - 80,
         top: cfg.heightPx / 2 - 16,
         fontSize: ts.fontSize,
         fill: ts.fill,
         fontFamily: ts.fontFamily,
-        fontWeight: ts.fontWeight,
-        fontStyle: ts.fontStyle,
+        fontWeight: ts.fontWeight as string | number,
+        fontStyle,
         name: `text-${Date.now()}`,
         data: { fieldTitle, isDynamic, defaultText },
       });
