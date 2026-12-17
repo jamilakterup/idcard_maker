@@ -13,8 +13,6 @@ import {
   fillQrContentTemplate,
 } from "@/lib/bulk/mapping";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
-import { jsPDF } from "jspdf";
 import { Check, ChevronLeft, ChevronRight, FileUp, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -141,6 +139,7 @@ export default function BulkPage() {
   const onFile = async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
+      const XLSX = await import("xlsx");
       const wb = XLSX.read(buf);
       const sheet = wb.Sheets[wb.SheetNames[0]];
       // raw:false so numbers (1,2,3) become strings "1","2","3" for photo filename matching
@@ -625,6 +624,7 @@ export default function BulkPage() {
         }
       }
       const orient = w >= h ? "landscape" : "portrait";
+      const { jsPDF } = await import("jspdf");
       const pdf = new jsPDF({ orientation: orient, unit: "mm", format: [wMm, hMm] });
 
       let page = 0;

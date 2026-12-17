@@ -1158,7 +1158,11 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
         draft.set({ left, top, width: Math.max(1, w), height: Math.max(1, h) });
       } else if (draft.type === "circle") {
         const r = Math.max(w, h) / 2;
-        draft.set({ left, top, radius: Math.max(1, r) });
+        (draft as import("fabric").fabric.Circle).set({
+          left,
+          top,
+          radius: Math.max(1, r),
+        });
       } else if (draft.type === "ellipse") {
         (draft as import("fabric").fabric.Ellipse).set({
           left, top, rx: Math.max(1, w / 2), ry: Math.max(1, h / 2),

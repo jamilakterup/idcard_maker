@@ -104,12 +104,6 @@ export default function TemplatesPage() {
                       Edit
                     </Link>
                   </Button>
-                  <Button variant="outline" size="sm" className="flex-1" asChild>
-                    <Link href={`/create?use=${t._id}`}>
-                      <Play className="mr-1 h-3 w-3" />
-                      Use
-                    </Link>
-                  </Button>
                   <Button
                     variant="ghost"
                     size="icon"

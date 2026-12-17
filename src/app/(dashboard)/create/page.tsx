@@ -16,7 +16,19 @@ import {
   ChevronDown, Triangle, Star, MoveRight,
 } from "lucide-react";
 import { toast } from "sonner";
-import { IdCanvas } from "@/components/editor/id-canvas";
+import dynamic from "next/dynamic";
+
+const IdCanvas = dynamic(
+  () => import("@/components/editor/id-canvas").then((m) => m.IdCanvas),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full items-center justify-center bg-muted/20">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+      </div>
+    ),
+  }
+);
 import { SizeSetup } from "@/components/editor/size-setup";
 import { useEditorStore, EditorTool } from "@/stores/editor-store";
 import { templateService } from "@/services/template.service";
@@ -24,9 +36,6 @@ import { uploadImageFile, persistFabricImageSources } from "@/lib/upload";
 import { extractFieldsFromDesign } from "@/lib/bulk/mapping";
 import { FONT_FAMILIES } from "@/lib/editor/constants";
 import { cn } from "@/lib/utils";
-import QRCode from "qrcode";
-import * as XLSX from "xlsx";
-import { jsPDF } from "jspdf";
 
 const primaryTools: { id: EditorTool; icon: React.ElementType; label: string }[] = [
   { id: "select", icon: MousePointer2, label: "Select" },
@@ -197,6 +206,7 @@ export default function CreatePage() {
     if (t === "image") { imageRef.current?.click(); return; }
     if (t === "qr") {
       try {
+        const QRCode = (await import("qrcode")).default;
         const dataUrl = await QRCode.toDataURL(qrText || "ID Studio", {
           width: 256, margin: 1, color: { dark: "#000000", light: "#ffffff" },
         });
@@ -429,6 +439,7 @@ export default function CreatePage() {
     const f = e.target.files?.[0];
     if (!f) return;
     try {
+      const XLSX = await import("xlsx");
       const wb = XLSX.read(await f.arrayBuffer());
       const rows = XLSX.utils.sheet_to_json<Record<string, string>>(wb.Sheets[wb.SheetNames[0]], { defval: "" });
       if (!rows.length) { toast.error("Empty file"); return; }
@@ -454,6 +465,7 @@ export default function CreatePage() {
       });
       if (!png) { toast.error("Export failed"); setGenerating(false); return; }
 
+      const { jsPDF } = await import("jspdf");
       const pdf = new jsPDF({
         orientation: canvas.widthPx >= canvas.heightPx ? "landscape" : "portrait",
         unit: "mm",
@@ -696,9 +708,6 @@ export default function CreatePage() {
               </Button>
               <Button variant="outline" size="sm" className="h-8 text-xs" onClick={downloadPng}>
                 <Download className="mr-1 h-3 w-3" />PNG
-              </Button>
-              <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
-                <a href="/bulk"><Table className="mr-1 h-3 w-3 inline" />Bulk</a>
               </Button>
               <Button size="sm" className="h-8 text-xs" onClick={handleSave} disabled={saving}>
                 <Save className="mr-1 h-3 w-3" />{saving ? "…" : "Save"}
@@ -1127,6 +1136,7 @@ export default function CreatePage() {
                   className="h-7 text-[11px] flex-1"
                   onClick={async () => {
                     try {
+                      const QRCode = (await import("qrcode")).default;
                       const dataUrl = await QRCode.toDataURL(qrText || "ID Studio", {
                         width: 256,
                         margin: 1,
