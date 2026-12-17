@@ -382,9 +382,9 @@ export default function BulkPage() {
 
       try {
         if (obj.type === "image") {
-          // Fit into the same display box.
+          // Fit into the same display box (exact width × height from editor).
           // - shape/clip or photoFit=cover → object-fit: cover (may crop)
-          // - free image / photoFit=contain → object-fit: contain (full image, no crop)
+          // - free image / photoFit=contain → stretch full image to exact W×H (no crop, no aspect auto-adjust)
           const displayW = (obj.width || 1) * (obj.scaleX || 1);
           const displayH = (obj.height || 1) * (obj.scaleY || 1);
           const left = obj.left;
@@ -410,35 +410,18 @@ export default function BulkPage() {
                 const iw = img.width || 1;
                 const ih = img.height || 1;
                 if (fitMode === "contain") {
-                  // Full image visible inside the box (uniform scale, letterbox if needed)
-                  const contain = Math.min(displayW / iw, displayH / ih);
-                  const scaledW = iw * contain;
-                  const scaledH = ih * contain;
-                  // Center inside the original display box
+                  // Exact frame size the designer set (displayW × displayH).
+                  // Stretch full source image into that box — no crop, no auto aspect adjust.
+                  // scaleX / scaleY independent so width AND height both stay as designed.
                   const ox = obj.originX || "left";
                   const oy = obj.originY || "top";
-                  let placeLeft = left;
-                  let placeTop = top;
-                  // Convert box top-left into origin-aware left/top
-                  const boxLeft =
-                    ox === "center" ? left - displayW / 2 : ox === "right" ? left - displayW : left;
-                  const boxTop =
-                    oy === "center" ? top - displayH / 2 : oy === "bottom" ? top - displayH : top;
-                  const centeredLeft = boxLeft + (displayW - scaledW) / 2;
-                  const centeredTop = boxTop + (displayH - scaledH) / 2;
-                  if (ox === "center") placeLeft = centeredLeft + scaledW / 2;
-                  else if (ox === "right") placeLeft = centeredLeft + scaledW;
-                  else placeLeft = centeredLeft;
-                  if (oy === "center") placeTop = centeredTop + scaledH / 2;
-                  else if (oy === "bottom") placeTop = centeredTop + scaledH;
-                  else placeTop = centeredTop;
                   img.set({
-                    left: placeLeft,
-                    top: placeTop,
+                    left,
+                    top,
                     angle,
                     name,
-                    scaleX: contain,
-                    scaleY: contain,
+                    scaleX: displayW / iw,
+                    scaleY: displayH / ih,
                     cropX: 0,
                     cropY: 0,
                     width: iw,
