@@ -320,7 +320,13 @@ export default function BulkPage() {
 
     const objects = canvas.getObjects() as Array<{
       type?: string;
-      data?: { fieldTitle?: string; isPhoto?: boolean };
+      data?: {
+        fieldTitle?: string;
+        isPhoto?: boolean;
+        photoOffsetX?: number;
+        photoOffsetY?: number;
+        photoFit?: string;
+      };
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       set: (key: string, val: unknown) => void;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -336,6 +342,35 @@ export default function BulkPage() {
         img.src = url;
       });
 
+    /** Recover user framing (pan from center-cover) from data or live pattern fill */
+    const resolvePan = (obj: (typeof objects)[0], localW: number, localH: number) => {
+      if (typeof obj.data?.photoOffsetX === "number" || typeof obj.data?.photoOffsetY === "number") {
+        return {
+          panX: obj.data?.photoOffsetX || 0,
+          panY: obj.data?.photoOffsetY || 0,
+        };
+      }
+      const fill = obj.fill;
+      if (!fill || typeof fill === "string" || !fill.source) {
+        return { panX: 0, panY: 0 };
+      }
+      try {
+        const src = fill.source as HTMLImageElement;
+        const sw = src.naturalWidth || src.width || 1;
+        const sh = src.naturalHeight || src.height || 1;
+        const transform = fill.patternTransform || [1, 0, 0, 1, 0, 0];
+        const sc = transform[0] || 1;
+        const centerX = (localW - sw * sc) / 2;
+        const centerY = (localH - sh * sc) / 2;
+        return {
+          panX: (fill.offsetX || 0) - centerX,
+          panY: (fill.offsetY || 0) - centerY,
+        };
+      } catch {
+        return { panX: 0, panY: 0 };
+      }
+    };
+
     for (const obj of objects) {
       const ft = (obj.data?.fieldTitle || "").toLowerCase().trim();
       const isPhotoPlaceholder =
@@ -348,7 +383,7 @@ export default function BulkPage() {
 
       try {
         if (obj.type === "image") {
-          // Replace while preserving on-canvas display size (avoid zoom)
+          // Cover-fit into the same display box, preserving any stored pan (crop origin)
           const displayW = (obj.width || 1) * (obj.scaleX || 1);
           const displayH = (obj.height || 1) * (obj.scaleY || 1);
           const left = obj.left;
@@ -356,6 +391,9 @@ export default function BulkPage() {
           const angle = obj.angle || 0;
           const name = obj.name;
           const data = { ...(obj.data || {}) };
+          const panX = typeof data.photoOffsetX === "number" ? data.photoOffsetX : 0;
+          const panY = typeof data.photoOffsetY === "number" ? data.photoOffsetY : 0;
+          const clipPath = obj.clipPath;
           await new Promise<void>((resolve, reject) => {
             fabricLib.Image.fromURL(
               src,
@@ -365,16 +403,29 @@ export default function BulkPage() {
                   reject(new Error("photo load failed"));
                   return;
                 }
+                // object-fit: cover — uniform scale, then crop via cropX/cropY
+                const cover = Math.max(displayW / (img.width || 1), displayH / (img.height || 1));
+                const scaledW = (img.width || 1) * cover;
+                const scaledH = (img.height || 1) * cover;
+                // Center crop + user pan (same framing as editor)
+                const cropX = (scaledW - displayW) / 2 - panX;
+                const cropY = (scaledH - displayH) / 2 - panY;
                 img.set({
                   left,
                   top,
                   angle,
                   name,
-                  scaleX: displayW / (img.width || 1),
-                  scaleY: displayH / (img.height || 1),
+                  scaleX: cover,
+                  scaleY: cover,
+                  // fabric crop is in source image pixels
+                  cropX: Math.max(0, cropX / cover),
+                  cropY: Math.max(0, cropY / cover),
+                  width: displayW / cover,
+                  height: displayH / cover,
                   data,
                   originX: obj.originX || "left",
                   originY: obj.originY || "top",
+                  clipPath: clipPath || undefined,
                 });
                 canvas.remove(obj);
                 canvas.add(img);
@@ -383,21 +434,40 @@ export default function BulkPage() {
               { crossOrigin: "anonymous" }
             );
           });
-        } else if (obj.type === "circle" || obj.type === "rect") {
+        } else if (obj.type === "circle" || obj.type === "rect" || obj.type === "ellipse") {
           const imgEl = await loadImageEl(src);
-          // Pattern is in object-local (unscaled) coordinates
           const localW =
-            obj.type === "circle" ? (obj.radius || 50) * 2 : obj.width || 100;
+            obj.type === "circle"
+              ? (obj.radius || 50) * 2
+              : obj.type === "ellipse"
+                ? (obj.rx || 50) * 2
+                : obj.width || 100;
           const localH =
-            obj.type === "circle" ? (obj.radius || 50) * 2 : obj.height || 100;
+            obj.type === "circle"
+              ? (obj.radius || 50) * 2
+              : obj.type === "ellipse"
+                ? (obj.ry || 50) * 2
+                : obj.height || 100;
           const localCover = Math.max(localW / imgEl.width, localH / imgEl.height);
+          // Use framing from editor (data or recovered from current pattern)
+          const { panX, panY } = resolvePan(obj, localW, localH);
+          const offsetX = (localW - imgEl.width * localCover) / 2 + panX;
+          const offsetY = (localH - imgEl.height * localCover) / 2 + panY;
           const pattern = new fabricLib.Pattern({
             source: imgEl,
             repeat: "no-repeat",
-            offsetX: (localW - imgEl.width * localCover) / 2,
-            offsetY: (localH - imgEl.height * localCover) / 2,
+            offsetX,
+            offsetY,
             patternTransform: [localCover, 0, 0, localCover, 0, 0],
           });
+          // Persist recovered pan so later steps stay consistent
+          obj.data = {
+            ...(obj.data || {}),
+            isPhoto: true,
+            photoOffsetX: panX,
+            photoOffsetY: panY,
+            photoFit: "cover",
+          };
           obj.set("fill", pattern);
           obj.set("dirty", true);
         }

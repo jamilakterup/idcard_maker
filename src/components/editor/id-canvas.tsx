@@ -661,33 +661,91 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       pushHistory(c);
     };
 
+    const shapeLocalSize = (obj: FabricObject) => {
+      if (obj.type === "circle") {
+        const r = (obj as import("fabric").fabric.Circle).radius || 1;
+        return { w: r * 2, h: r * 2 };
+      }
+      if (obj.type === "ellipse") {
+        const el = obj as import("fabric").fabric.Ellipse;
+        return { w: (el.rx || 1) * 2, h: (el.ry || 1) * 2 };
+      }
+      return {
+        w: (obj as import("fabric").fabric.Rect).width || 1,
+        h: (obj as import("fabric").fabric.Rect).height || 1,
+      };
+    };
+
+    /** Pan relative to center-cover — shared by demo + every bulk photo */
+    const computePanFromPattern = (
+      obj: FabricObject,
+      fill: {
+        offsetX?: number;
+        offsetY?: number;
+        source?: HTMLImageElement;
+        patternTransform?: number[];
+      }
+    ) => {
+      const { w: shapeW, h: shapeH } = shapeLocalSize(obj);
+      const src = fill.source;
+      if (!src) return { panX: 0, panY: 0 };
+      const transform = fill.patternTransform || [1, 0, 0, 1, 0, 0];
+      const scale = transform[0] || 1;
+      const scaledW = (src.width || 1) * scale;
+      const scaledH = (src.height || 1) * scale;
+      const centerX = (shapeW - scaledW) / 2;
+      const centerY = (shapeH - scaledH) / 2;
+      return {
+        panX: (fill.offsetX || 0) - centerX,
+        panY: (fill.offsetY || 0) - centerY,
+      };
+    };
+
     const fillShapeWithImage = async (e: Event) => {
       const { dataUrl } = (e as CustomEvent).detail as { dataUrl: string };
       const { fabric } = await import("fabric");
-      const obj = c.getActiveObject();
-      if (!obj || (obj.type !== "rect" && obj.type !== "circle")) return;
+      const obj = c.getActiveObject() as (FabricObject & { data?: Record<string, unknown> }) | undefined;
+      if (!obj || (obj.type !== "rect" && obj.type !== "circle" && obj.type !== "ellipse")) return;
       const imgEl = new Image();
       imgEl.crossOrigin = "anonymous";
       imgEl.onload = () => {
-        const shapeW =
-          obj.type === "circle"
-            ? ((obj as import("fabric").fabric.Circle).radius || 1) * 2
-            : (obj as import("fabric").fabric.Rect).width || 1;
-        const shapeH =
-          obj.type === "circle"
-            ? ((obj as import("fabric").fabric.Circle).radius || 1) * 2
-            : (obj as import("fabric").fabric.Rect).height || 1;
+        const { w: shapeW, h: shapeH } = shapeLocalSize(obj);
+        const prev = (obj.data || {}) as { photoOffsetX?: number; photoOffsetY?: number; fieldTitle?: string };
+        // Keep previous framing if user already panned, else center
+        let panX = typeof prev.photoOffsetX === "number" ? prev.photoOffsetX : 0;
+        let panY = typeof prev.photoOffsetY === "number" ? prev.photoOffsetY : 0;
+        // If no saved pan but current fill has one, recover it
+        const curFill = obj.fill as {
+          offsetX?: number; offsetY?: number; source?: HTMLImageElement; patternTransform?: number[];
+        } | string;
+        if (
+          panX === 0 && panY === 0 &&
+          curFill && typeof curFill === "object" && curFill.source
+        ) {
+          const recovered = computePanFromPattern(obj, curFill);
+          panX = recovered.panX;
+          panY = recovered.panY;
+        }
         const scale = Math.max(shapeW / imgEl.width, shapeH / imgEl.height);
         const scaledW = imgEl.width * scale;
         const scaledH = imgEl.height * scale;
         const pattern = new fabric.Pattern({
           source: imgEl,
           repeat: "no-repeat",
-          offsetX: (shapeW - scaledW) / 2,
-          offsetY: (shapeH - scaledH) / 2,
+          offsetX: (shapeW - scaledW) / 2 + panX,
+          offsetY: (shapeH - scaledH) / 2 + panY,
           patternTransform: [scale, 0, 0, scale, 0, 0],
         });
         obj.set("fill", pattern);
+        obj.data = {
+          ...(obj.data || {}),
+          isPhoto: true,
+          isDynamic: true,
+          fieldTitle: prev.fieldTitle || "Photo",
+          photoOffsetX: panX,
+          photoOffsetY: panY,
+          photoFit: "cover",
+        };
         c.renderAll();
         pushHistory(c);
       };
@@ -696,12 +754,29 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
 
     const panShapeImage = (e: Event) => {
       const { dx, dy } = (e as CustomEvent).detail as { dx: number; dy: number };
-      const obj = c.getActiveObject();
-      if (!obj || (obj.type !== "rect" && obj.type !== "circle")) return;
-      const fill = obj.fill as { offsetX?: number; offsetY?: number; source?: HTMLImageElement } | string;
+      const obj = c.getActiveObject() as (FabricObject & { data?: Record<string, unknown> }) | undefined;
+      if (!obj || (obj.type !== "rect" && obj.type !== "circle" && obj.type !== "ellipse")) return;
+      const fill = obj.fill as {
+        offsetX?: number;
+        offsetY?: number;
+        source?: HTMLImageElement;
+        patternTransform?: number[];
+      } | string;
       if (!fill || typeof fill === "string" || !fill.source) return;
+
       fill.offsetX = (fill.offsetX || 0) + dx;
       fill.offsetY = (fill.offsetY || 0) + dy;
+
+      const { panX, panY } = computePanFromPattern(obj, fill);
+      obj.data = {
+        ...(obj.data || {}),
+        isPhoto: true,
+        isDynamic: true,
+        fieldTitle: (obj.data?.fieldTitle as string) || "Photo",
+        photoOffsetX: panX,
+        photoOffsetY: panY,
+        photoFit: "cover",
+      };
       obj.set("dirty", true);
       c.requestRenderAll();
       pushHistory(c);
