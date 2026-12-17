@@ -13,6 +13,7 @@ import {
   ZoomIn, ZoomOut, Save, Eye, Undo, Redo, Trash2, MousePointer2,
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
   FileUp, Download, Table, Layers, CircleDot, SquareIcon,
+  ChevronDown, Triangle, Star, MoveRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import { IdCanvas } from "@/components/editor/id-canvas";
@@ -27,14 +28,24 @@ import QRCode from "qrcode";
 import * as XLSX from "xlsx";
 import { jsPDF } from "jspdf";
 
-const tools: { id: EditorTool; icon: React.ElementType; label: string }[] = [
+const primaryTools: { id: EditorTool; icon: React.ElementType; label: string }[] = [
   { id: "select", icon: MousePointer2, label: "Select" },
   { id: "text", icon: Type, label: "Text" },
   { id: "image", icon: ImageIcon, label: "Image" },
   { id: "qr", icon: QrCode, label: "QR" },
-  { id: "rect", icon: Square, label: "Rect" },
+];
+
+const shapeTools: { id: EditorTool; icon: React.ElementType; label: string }[] = [
+  { id: "rect", icon: Square, label: "Rectangle" },
   { id: "circle", icon: Circle, label: "Circle" },
+  { id: "ellipse", icon: CircleDot, label: "Ellipse" },
+  { id: "triangle", icon: Triangle, label: "Triangle" },
+  { id: "star", icon: Star, label: "Star" },
+];
+
+const lineTools: { id: EditorTool; icon: React.ElementType; label: string }[] = [
   { id: "line", icon: Minus, label: "Line" },
+  { id: "arrow", icon: MoveRight, label: "Arrow" },
 ];
 
 function getCanvasJson(): Promise<string> {
@@ -57,6 +68,10 @@ export default function CreatePage() {
   const [excelRows, setExcelRows] = useState<Record<string, string>[]>([]);
   const [excelHeaders, setExcelHeaders] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [lineMenuOpen, setLineMenuOpen] = useState(false);
+  const [activeShape, setActiveShape] = useState<EditorTool>("rect");
+  const [activeLine, setActiveLine] = useState<EditorTool>("line");
   const [showBulk, setShowBulk] = useState(false);
   const [newField, setNewField] = useState("");
   const [propsOpen, setPropsOpen] = useState(true);
@@ -191,7 +206,12 @@ export default function CreatePage() {
       } catch { toast.error("QR failed"); }
       return;
     }
+    // Premiere-style: only switch tool mode; place on canvas click
     setTool(t);
+    if (shapeTools.some((s) => s.id === t)) setActiveShape(t);
+    if (lineTools.some((s) => s.id === t)) setActiveLine(t);
+    setShapeMenuOpen(false);
+    setLineMenuOpen(false);
   }, [qrText, setTool]);
 
   const readDataUrl = (file: File) =>
@@ -472,7 +492,14 @@ export default function CreatePage() {
   const loadTid = searchParams.get("template") || searchParams.get("use");
   const isText = selectedType === "i-text" || selectedType === "text";
   const isImage = selectedType === "image";
-  const isShape = selectedType === "rect" || selectedType === "circle" || selectedType === "line";
+  const isShape =
+    selectedType === "rect" ||
+    selectedType === "circle" ||
+    selectedType === "ellipse" ||
+    selectedType === "triangle" ||
+    selectedType === "polygon" ||
+    selectedType === "line" ||
+    selectedType === "group";
 
   // Edit/Use: show skeleton until JSON is in the store and setupDone
   if (loadTid && (loadingTemplate || isHydrating || !setupDone)) {
@@ -516,26 +543,122 @@ export default function CreatePage() {
     <div className="flex h-full flex-col overflow-hidden">
       <Header title="ID Card Editor" />
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Tools */}
-        <div className="flex w-12 shrink-0 flex-col items-center gap-0.5 border-r border-border bg-card py-2 overflow-y-auto">
-          {tools.map((t) => {
+        {/* Tools rail + flyout cards */}
+        <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-card/80 py-2 overflow-visible relative z-30">
+          {primaryTools.map((t) => {
             const Icon = t.icon;
             return (
               <Button key={t.id} variant="ghost" size="icon" title={t.label}
-                className={cn("h-9 w-9", tool === t.id && "bg-primary/15 text-primary")}
-                onClick={() => handleTool(t.id)}>
+                className={cn(
+                  "h-9 w-9 rounded-lg",
+                  tool === t.id && "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+                )}
+                onClick={() => { setShapeMenuOpen(false); setLineMenuOpen(false); handleTool(t.id); }}>
                 <Icon className="h-4 w-4" />
               </Button>
             );
           })}
+
+          {/* Shapes flyout card */}
+          <div className="relative">
+            <Button
+              variant="ghost"
+              size="icon"
+              title="Shapes — drag to draw"
+              className={cn(
+                "h-9 w-9 rounded-lg",
+                shapeTools.some((s) => s.id === tool) && "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+              )}
+              onClick={() => { setShapeMenuOpen((o) => !o); setLineMenuOpen(false); }}
+            >
+              {(() => {
+                const active = shapeTools.find((s) => s.id === activeShape) || shapeTools[0];
+                const Icon = active.icon;
+                return <Icon className="h-4 w-4" />;
+              })()}
+            </Button>
+            {shapeMenuOpen && (
+              <div className="absolute left-[calc(100%+6px)] top-1/2 -translate-y-1/2 z-50 w-44 rounded-xl border border-border bg-card p-2 shadow-xl ring-1 ring-black/5">
+                <p className="px-1.5 pb-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Shapes · drag to size</p>
+                <div className="grid grid-cols-1 gap-0.5">
+                  {shapeTools.map((s) => {
+                    const Icon = s.icon;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={cn(
+                          "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-muted",
+                          tool === s.id && "bg-primary/15 text-primary font-medium"
+                        )}
+                        onClick={() => handleTool(s.id)}
+                      >
+                        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-muted">
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Line flyout card */}
+          <div className="relative">
+            <Button
+              variant="ghost"
+              size="icon"
+              title="Line / Arrow — drag to draw"
+              className={cn(
+                "h-9 w-9 rounded-lg",
+                lineTools.some((s) => s.id === tool) && "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+              )}
+              onClick={() => { setLineMenuOpen((o) => !o); setShapeMenuOpen(false); }}
+            >
+              {(() => {
+                const active = lineTools.find((s) => s.id === activeLine) || lineTools[0];
+                const Icon = active.icon;
+                return <Icon className="h-4 w-4" />;
+              })()}
+            </Button>
+            {lineMenuOpen && (
+              <div className="absolute left-[calc(100%+6px)] top-1/2 -translate-y-1/2 z-50 w-40 rounded-xl border border-border bg-card p-2 shadow-xl ring-1 ring-black/5">
+                <p className="px-1.5 pb-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Lines · drag</p>
+                <div className="grid grid-cols-1 gap-0.5">
+                  {lineTools.map((s) => {
+                    const Icon = s.icon;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={cn(
+                          "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-muted",
+                          tool === s.id && "bg-primary/15 text-primary font-medium"
+                        )}
+                        onClick={() => handleTool(s.id)}
+                      >
+                        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-muted">
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="my-1 h-px w-6 bg-border" />
-          <Button variant="ghost" size="icon" title="BG image" className="h-9 w-9" onClick={() => bgRef.current?.click()}>
+          <Button variant="ghost" size="icon" title="Background image" className="h-9 w-9 rounded-lg" onClick={() => bgRef.current?.click()}>
             <Upload className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" size="icon" title="BG PDF" className="h-9 w-9" onClick={() => pdfRef.current?.click()}>
+          <Button variant="ghost" size="icon" title="Background PDF" className="h-9 w-9 rounded-lg" onClick={() => pdfRef.current?.click()}>
             <FileUp className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" size="icon" title="Delete" className="h-9 w-9 text-destructive"
+          <Button variant="ghost" size="icon" title="Delete" className="h-9 w-9 rounded-lg text-destructive"
             onClick={() => window.dispatchEvent(new Event("editor:delete"))}>
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -590,36 +713,47 @@ export default function CreatePage() {
           </div>
         </div>
 
-        {/* Properties */}
+        {/* Properties — simplified */}
         <div className={cn(
-          "w-full sm:w-72 shrink-0 flex-col border-l border-border bg-card overflow-y-auto",
+          "w-full sm:w-64 shrink-0 flex-col border-l border-border bg-card overflow-y-auto",
           propsOpen ? "flex absolute right-0 top-16 bottom-0 z-20 sm:static sm:top-auto" : "hidden lg:flex"
         )}>
-          <div className="border-b border-border px-3 py-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Properties</h3>
+          <div className="border-b border-border px-3 py-2.5 flex items-center justify-between sticky top-0 bg-card z-10">
+            <h3 className="text-sm font-semibold tracking-tight">Properties</h3>
             <Button variant="ghost" size="sm" className="lg:hidden h-7" onClick={() => setPropsOpen(false)}>Close</Button>
           </div>
-          <div className="space-y-3 p-3 pb-8">
-            <div className="space-y-1">
-              <Label className="text-xs">Template Name</Label>
+          <div className="space-y-4 p-3 pb-10">
+            <div className="space-y-1.5">
+              <Label className="text-[11px] text-muted-foreground uppercase tracking-wide">Template</Label>
               <Input className="h-8 text-sm" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
-            </div>
-            <div>
-              <p className="text-[11px] text-muted-foreground">Canvas</p>
-              <p className="text-xs">{canvas.widthMm} × {canvas.heightMm} mm · {canvas.orientation}</p>
-              <button type="button" className="text-[11px] text-primary hover:underline" onClick={() => setSetupDone(false)}>Change size</button>
+              <p className="text-[11px] text-muted-foreground">
+                {canvas.widthMm}×{canvas.heightMm} mm ·{" "}
+                <button type="button" className="text-primary hover:underline" onClick={() => setSetupDone(false)}>Change size</button>
+              </p>
             </div>
 
-            {/* Text content + style */}
+            {!selectedId && (
+              <div className="rounded-lg border border-dashed border-border bg-muted/30 p-3 text-[11px] text-muted-foreground leading-relaxed">
+                <p className="font-medium text-foreground mb-1">How to use</p>
+                <ul className="list-disc pl-3.5 space-y-1">
+                  <li><b>Text</b> — click canvas to place</li>
+                  <li><b>Shape / Line</b> — drag on canvas to draw size</li>
+                  <li>Pink lines = alignment guides while moving</li>
+                  <li>Select an object to edit its options here</li>
+                </ul>
+              </div>
+            )}
+
+            {/* Text — simple */}
             {isText && (
-              <div className="space-y-2 border-t border-border pt-2">
-                <p className="text-xs font-medium text-muted-foreground">Text content</p>
+              <div className="space-y-3 border-t border-border pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Text</p>
                 <div className="space-y-1">
-                  <Label className="text-xs">Field Title (CSV Header)</Label>
+                  <Label className="text-xs">CSV column name</Label>
                   <Input
                     className="h-8 text-sm"
                     value={selectedMeta.fieldTitle}
-                    placeholder="e.g. Name, Roll, Department"
+                    placeholder="Name, Roll, Department…"
                     onChange={(e) => {
                       const fieldTitle = e.target.value;
                       setSelectedMeta({ fieldTitle });
@@ -631,14 +765,11 @@ export default function CreatePage() {
                       if (fieldTitle.trim()) addDynamicField(fieldTitle.trim());
                     }}
                   />
-                  <p className="text-[10px] text-muted-foreground">
-                    CSV column with this header fills this text during bulk generation
-                  </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
                   <input
                     type="checkbox"
-                    id="isDynamic"
+                    className="rounded"
                     checked={selectedMeta.isDynamic}
                     onChange={(e) => {
                       const isDynamic = e.target.checked;
@@ -650,53 +781,54 @@ export default function CreatePage() {
                       );
                     }}
                   />
-                  <Label htmlFor="isDynamic" className="text-xs font-normal">
-                    Dynamic (from CSV)
-                  </Label>
-                </div>
-                <Label className="text-xs">Default / placeholder text</Label>
+                  Fill from CSV (dynamic)
+                </label>
                 <textarea
-                  className="w-full min-h-[64px] rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                  className="w-full min-h-[52px] rounded-md border border-input bg-background px-2 py-1.5 text-sm"
                   value={selectedText}
                   onChange={(e) => applyTextStyle({ text: e.target.value, defaultText: e.target.value })}
-                  placeholder="Visible on template until bulk fill"
+                  placeholder="Preview text"
                 />
-                <div className="space-y-1">
-                  <Label className="text-xs">Font</Label>
-                  <select className="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                    value={textStyle.fontFamily}
-                    onChange={(e) => applyTextStyle({ fontFamily: e.target.value })}>
-                    {FONT_FAMILIES.map((f) => (
-                      <option key={f} value={f}>{f.split(",")[0]}</option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-1 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Font</Label>
+                    <select className="flex h-8 w-full rounded-md border border-input bg-background px-1.5 text-[11px]"
+                      value={textStyle.fontFamily}
+                      onChange={(e) => applyTextStyle({ fontFamily: e.target.value })}>
+                      {FONT_FAMILIES.map((f) => (
+                        <option key={f} value={f}>{f.split(",")[0]}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Size</Label>
+                    <Input className="h-8" type="number" min={8} max={200} value={textStyle.fontSize}
+                      onChange={(e) => applyTextStyle({ fontSize: parseInt(e.target.value) || 16 })} />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">Size</Label>
-                  <Input className="h-8" type="number" min={8} max={200} value={textStyle.fontSize}
-                    onChange={(e) => applyTextStyle({ fontSize: parseInt(e.target.value) || 16 })} />
-                </div>
-                <div className="flex gap-1">
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.fontWeight === "bold" ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ fontWeight: textStyle.fontWeight === "bold" ? "normal" : "bold" })}>
-                    <Bold className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.fontStyle === "italic" ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ fontStyle: textStyle.fontStyle === "italic" ? "normal" : "italic" })}>
-                    <Italic className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.underline ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ underline: !textStyle.underline })}>
-                    <Underline className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-                <div className="flex gap-1">
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "left" ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ textAlign: "left" })}><AlignLeft className="h-3.5 w-3.5" /></Button>
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "center" ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ textAlign: "center" })}><AlignCenter className="h-3.5 w-3.5" /></Button>
-                  <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "right" ? "default" : "outline"}
-                    onClick={() => applyTextStyle({ textAlign: "right" })}><AlignRight className="h-3.5 w-3.5" /></Button>
+                <div className="flex gap-2">
+                  <div className="flex gap-1">
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.fontWeight === "bold" ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ fontWeight: textStyle.fontWeight === "bold" ? "normal" : "bold" })}>
+                      <Bold className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.fontStyle === "italic" ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ fontStyle: textStyle.fontStyle === "italic" ? "normal" : "italic" })}>
+                      <Italic className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.underline ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ underline: !textStyle.underline })}>
+                      <Underline className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="flex gap-1">
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "left" ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ textAlign: "left" })}><AlignLeft className="h-3.5 w-3.5" /></Button>
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "center" ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ textAlign: "center" })}><AlignCenter className="h-3.5 w-3.5" /></Button>
+                    <Button type="button" size="icon" className="h-8 w-8" variant={textStyle.textAlign === "right" ? "default" : "outline"}
+                      onClick={() => applyTextStyle({ textAlign: "right" })}><AlignRight className="h-3.5 w-3.5" /></Button>
+                  </div>
                 </div>
                 <div className="flex gap-2 items-center">
                   <input type="color" className="h-8 w-10 cursor-pointer rounded border border-input"
@@ -707,28 +839,95 @@ export default function CreatePage() {
               </div>
             )}
 
-            {/* Image options */}
+            {/* Image — simple modes */}
             {isImage && (
-              <div className="space-y-2 border-t border-border pt-2">
-                <p className="text-xs font-medium text-muted-foreground">Corner radius</p>
-                <p className="text-[10px] text-muted-foreground">0 = square · 100 = full circle</p>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  defaultValue={0}
-                  className="w-full accent-primary"
-                  onChange={(e) => {
-                    const ratio = parseInt(e.target.value, 10) / 100;
-                    window.dispatchEvent(
-                      new CustomEvent("editor:corner-radius", { detail: ratio })
-                    );
-                  }}
-                />
-                <div className="flex justify-between text-[10px] text-muted-foreground">
-                  <span>Square</span>
-                  <span>Rounded</span>
-                  <span>Circle</span>
+              <div className="space-y-3 border-t border-border pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Image</p>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Type</Label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      className={cn(
+                        "rounded-md border px-2 py-2 text-left text-[11px] transition",
+                        !selectedMeta.isDynamic
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border hover:bg-muted"
+                      )}
+                      onClick={() => {
+                        setSelectedMeta({ isDynamic: false, fieldTitle: selectedMeta.fieldTitle || "Logo" });
+                        window.dispatchEvent(
+                          new CustomEvent("editor:apply-style", {
+                            detail: { isDynamic: false, fieldTitle: selectedMeta.fieldTitle || "Logo" },
+                          })
+                        );
+                      }}
+                    >
+                      <span className="font-semibold block">Same on all</span>
+                      <span className="text-muted-foreground">Logo / signature</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={cn(
+                        "rounded-md border px-2 py-2 text-left text-[11px] transition",
+                        selectedMeta.isDynamic
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border hover:bg-muted"
+                      )}
+                      onClick={() => {
+                        setSelectedMeta({ isDynamic: true, fieldTitle: selectedMeta.fieldTitle || "Photo" });
+                        window.dispatchEvent(
+                          new CustomEvent("editor:apply-style", {
+                            detail: { isDynamic: true, fieldTitle: selectedMeta.fieldTitle || "Photo" },
+                          })
+                        );
+                      }}
+                    >
+                      <span className="font-semibold block">Per card</span>
+                      <span className="text-muted-foreground">Photo from files</span>
+                    </button>
+                  </div>
+                </div>
+                {selectedMeta.isDynamic && (
+                  <div className="space-y-1 rounded-md bg-muted/40 p-2">
+                    <Label className="text-xs">Match key (CSV column)</Label>
+                    <Input
+                      className="h-8 text-sm"
+                      value={selectedMeta.fieldTitle}
+                      placeholder="Photo or ID or Name"
+                      onChange={(e) => {
+                        const fieldTitle = e.target.value;
+                        setSelectedMeta({ fieldTitle });
+                        window.dispatchEvent(
+                          new CustomEvent("editor:apply-style", {
+                            detail: { fieldTitle, isDynamic: true },
+                          })
+                        );
+                        if (fieldTitle.trim()) addDynamicField(fieldTitle.trim());
+                      }}
+                    />
+                    <p className="text-[10px] text-muted-foreground leading-snug pt-0.5">
+                      Bulk: upload photos named like <code className="text-foreground">ID.jpg</code> or{" "}
+                      <code className="text-foreground">Name.png</code> matching this CSV column value.
+                      Or put image URL in that CSV column.
+                    </p>
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label className="text-xs">Corner roundness</Label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    defaultValue={0}
+                    className="w-full accent-primary"
+                    onChange={(e) => {
+                      const ratio = parseInt(e.target.value, 10) / 100;
+                      window.dispatchEvent(
+                        new CustomEvent("editor:corner-radius", { detail: ratio })
+                      );
+                    }}
+                  />
                 </div>
               </div>
             )}
@@ -737,7 +936,7 @@ export default function CreatePage() {
             {isShape && (
               <div className="space-y-2 border-t border-border pt-2">
                 <p className="text-xs font-medium text-muted-foreground">Shape</p>
-                {(selectedType === "rect" || selectedType === "circle") && (
+                {(selectedType === "rect" || selectedType === "circle" || selectedType === "ellipse" || selectedType === "triangle" || selectedType === "polygon") && (
                   <>
                     <div className="flex gap-2 items-center">
                       <Label className="text-xs w-12">Fill</Label>
@@ -968,52 +1167,39 @@ export default function CreatePage() {
               </p>
             </div>
 
-            {/* Auto-detected bulk fields from Field Titles */}
-            <div className="space-y-2 border-t border-border pt-2">
-              <p className="text-xs font-medium text-muted-foreground">Bulk Fields (Auto Detected)</p>
-              <p className="text-[10px] text-muted-foreground">
-                Set Field Title on text/QR/photo elements. Titles register automatically for CSV mapping.
-              </p>
+            {/* Detected CSV fields */}
+            <div className="space-y-2 border-t border-border pt-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">CSV fields</p>
               {(() => {
-                const frontFields = extractFieldsFromDesign(
-                  frontJson ? JSON.parse(frontJson) : {},
-                  "front"
-                ).filter((f) => f.isDynamic);
-                const backFields = extractFieldsFromDesign(
-                  backJson ? JSON.parse(backJson) : {},
-                  "back"
-                ).filter((f) => f.isDynamic);
-                const all = Array.from(
-                  new Set([...frontFields, ...backFields].map((f) => f.fieldTitle))
-                );
-                return (
-                  <div className="space-y-2 text-[11px]">
-                    <div>
-                      <p className="font-medium text-muted-foreground mb-1">FRONT</p>
-                      <div className="flex flex-wrap gap-1">
-                        {frontFields.length ? frontFields.map((f, i) => (
-                          <span key={`f-${f.fieldTitle}-${i}`} className="rounded bg-primary/15 text-primary px-1.5 py-0.5">{f.fieldTitle}</span>
-                        )) : <span className="text-muted-foreground">None</span>}
-                      </div>
+                try {
+                  const frontFields = extractFieldsFromDesign(
+                    frontJson ? JSON.parse(frontJson) : {},
+                    "front"
+                  ).filter((f) => f.isDynamic);
+                  const backFields = extractFieldsFromDesign(
+                    backJson ? JSON.parse(backJson) : {},
+                    "back"
+                  ).filter((f) => f.isDynamic);
+                  const all = Array.from(
+                    new Set([...frontFields, ...backFields].map((f) => f.fieldTitle))
+                  );
+                  if (!all.length) {
+                    return (
+                      <p className="text-[11px] text-muted-foreground">
+                        Select text → set “CSV column name”. Those names become Excel headers.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="flex flex-wrap gap-1">
+                      {all.map((f) => (
+                        <span key={f} className="rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[11px]">{f}</span>
+                      ))}
                     </div>
-                    <div>
-                      <p className="font-medium text-muted-foreground mb-1">BACK</p>
-                      <div className="flex flex-wrap gap-1">
-                        {backFields.length ? backFields.map((f, i) => (
-                          <span key={`b-${f.fieldTitle}-${i}`} className="rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 px-1.5 py-0.5">{f.fieldTitle}</span>
-                        )) : <span className="text-muted-foreground">None</span>}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="font-medium text-muted-foreground mb-1">ALL (CSV headers)</p>
-                      <div className="flex flex-wrap gap-1">
-                        {all.length ? all.map((f) => (
-                          <span key={f} className="rounded bg-muted px-1.5 py-0.5">{f}</span>
-                        )) : <span className="text-muted-foreground">Add dynamic Field Titles on elements</span>}
-                      </div>
-                    </div>
-                  </div>
-                );
+                  );
+                } catch {
+                  return null;
+                }
               })()}
             </div>
 

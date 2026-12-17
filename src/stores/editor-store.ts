@@ -9,7 +9,11 @@ export type EditorTool =
   | "qr"
   | "rect"
   | "circle"
+  | "ellipse"
+  | "triangle"
+  | "star"
   | "line"
+  | "arrow"
   | "photo";
 
 export interface CanvasConfig {

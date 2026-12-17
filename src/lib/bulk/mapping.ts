@@ -8,6 +8,34 @@ export interface DesignField {
   type: "text" | "qr" | "photo" | "other";
 }
 
+/**
+ * Match uploaded photo files to a CSV row by filename.
+ * 1) Filename (no ext) == matchColumn value (case-insensitive)
+ * 2) Filename starts with that value + - or _
+ * 3) If CSV value is already a URL/path, return it
+ * Example: ID=EMP-001 + file EMP-001.jpg → match
+ */
+export function matchPhotoFileToRow(
+  files: { name: string; url: string }[],
+  row: Record<string, string>,
+  matchColumn: string | null | undefined
+): string | null {
+  if (!matchColumn) return null;
+  const raw = row[matchColumn];
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  if (!value) return null;
+  if (/^(https?:|data:|\/|blob:)/i.test(value)) return value;
+  const key = value.toLowerCase().replace(/\s+/g, "");
+  for (const f of files) {
+    const base = f.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/\s+/g, "");
+    if (base === key || base.startsWith(key + "-") || base.startsWith(key + "_")) {
+      return f.url;
+    }
+  }
+  return null;
+}
+
 /** Extract dynamic field titles from Fabric JSON */
 export function extractFieldsFromDesign(
   design: Record<string, unknown> | null | undefined,
@@ -27,8 +55,9 @@ export function extractFieldsFromDesign(
     const isDynamic = o.data?.isDynamic !== false;
     let type: DesignField["type"] = "other";
     if (o.data?.isQr) type = "qr";
-    else if (o.data?.isPhoto) type = "photo";
+    else if (o.data?.isPhoto || (o.type === "image" && isDynamic)) type = "photo";
     else if (o.type === "i-text" || o.type === "text") type = "text";
+    else if (o.type === "image" && !isDynamic) type = "other"; // static logo/signature
     fields.push({
       fieldTitle: ft,
       isDynamic,

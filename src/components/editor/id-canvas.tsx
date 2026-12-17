@@ -31,9 +31,13 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
   /** Safe toJSON — Fabric crashes if an image object has null element/src */
   const serialize = (c: FabricCanvas): string => {
     try {
-      // Drop image objects that never finished loading (null src crashes toJSON)
+      // Drop temporary guide lines and broken images
       const objects = c.getObjects().slice();
       for (const o of objects) {
+        if ((o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport) {
+          try { c.remove(o); } catch { /* ignore */ }
+          continue;
+        }
         if (o.type === "image") {
           const img = o as import("fabric").fabric.Image & {
             getSrc?: () => string;
@@ -303,20 +307,27 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     const c = fabricRef.current;
     if (!c || !ready) return;
 
+    const placeAt = (detail?: { left?: number; top?: number }) => {
+      const left = detail?.left ?? cfg.widthPx / 2 - 40;
+      const top = detail?.top ?? cfg.heightPx / 2 - 20;
+      return { left, top };
+    };
+
     const addText = async (e?: Event) => {
       const { fabric } = await import("fabric");
       const ts = useEditorStore.getState().textStyle;
       const detail = (e as CustomEvent | undefined)?.detail as
-        | { fieldTitle?: string; defaultText?: string; isDynamic?: boolean }
+        | { fieldTitle?: string; defaultText?: string; isDynamic?: boolean; left?: number; top?: number }
         | undefined;
       const fieldTitle = detail?.fieldTitle || "Name";
       const defaultText = detail?.defaultText || "Text";
       const isDynamic = detail?.isDynamic !== false;
+      const { left, top } = placeAt(detail);
       const fontStyle: "" | "normal" | "italic" | "oblique" =
         ts.fontStyle === "italic" || ts.fontStyle === "oblique" ? ts.fontStyle : "normal";
       const t = new fabric.IText(defaultText, {
-        left: cfg.widthPx / 2 - 80,
-        top: cfg.heightPx / 2 - 16,
+        left,
+        top,
         fontSize: ts.fontSize,
         fill: ts.fill,
         fontFamily: ts.fontFamily,
@@ -331,40 +342,137 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       setTool("select");
     };
 
-    const addRect = async () => {
+    const addRect = async (e?: Event) => {
       const { fabric } = await import("fabric");
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
       const r = new fabric.Rect({
-        left: 50, top: 50, width: 100, height: 70,
+        left, top, width: 100, height: 70,
         fill: "#3b82f6", rx: 4, ry: 4, name: `rect-${Date.now()}`,
       });
       c.add(r); c.setActiveObject(r); c.renderAll(); setTool("select");
     };
 
-    const addCircle = async () => {
+    const addCircle = async (e?: Event) => {
       const { fabric } = await import("fabric");
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
       const o = new fabric.Circle({
-        left: 60, top: 60, radius: 36, fill: "#06b6d4", name: `circle-${Date.now()}`,
+        left, top, radius: 36, fill: "#06b6d4", name: `circle-${Date.now()}`,
         data: { fieldTitle: "Photo", isDynamic: true, isPhoto: true },
       });
       c.add(o); c.setActiveObject(o); c.renderAll(); setTool("select");
     };
 
-    const addLine = async () => {
+    const addEllipse = async (e?: Event) => {
       const { fabric } = await import("fabric");
-      const l = new fabric.Line([30, 30, 180, 30], {
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
+      const o = new fabric.Ellipse({
+        left, top, rx: 50, ry: 30, fill: "#8b5cf6", name: `ellipse-${Date.now()}`,
+      });
+      c.add(o); c.setActiveObject(o); c.renderAll(); setTool("select");
+    };
+
+    const addTriangle = async (e?: Event) => {
+      const { fabric } = await import("fabric");
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
+      const o = new fabric.Triangle({
+        left, top, width: 80, height: 70, fill: "#f59e0b", name: `triangle-${Date.now()}`,
+      });
+      c.add(o); c.setActiveObject(o); c.renderAll(); setTool("select");
+    };
+
+    const addStar = async (e?: Event) => {
+      const { fabric } = await import("fabric");
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
+      // 5-point star via polygon points
+      const spikes = 5;
+      const outer = 40;
+      const inner = 18;
+      const points: { x: number; y: number }[] = [];
+      for (let i = 0; i < spikes * 2; i++) {
+        const r = i % 2 === 0 ? outer : inner;
+        const a = (Math.PI / spikes) * i - Math.PI / 2;
+        points.push({ x: r * Math.cos(a), y: r * Math.sin(a) });
+      }
+      const o = new fabric.Polygon(points, {
+        left, top, fill: "#ef4444", name: `star-${Date.now()}`,
+      });
+      c.add(o); c.setActiveObject(o); c.renderAll(); setTool("select");
+    };
+
+    const addLine = async (e?: Event) => {
+      const { fabric } = await import("fabric");
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
+      const l = new fabric.Line([left, top, left + 150, top], {
         stroke: "#111", strokeWidth: 2, name: `line-${Date.now()}`,
       });
       c.add(l); c.setActiveObject(l); c.renderAll(); setTool("select");
     };
 
-    const addImage = async (e: Event) => {
-      const { dataUrl } = (e as CustomEvent).detail as { dataUrl: string };
+    const addArrow = async (e?: Event) => {
       const { fabric } = await import("fabric");
-      fabric.Image.fromURL(dataUrl, (img) => {
+      const detail = (e as CustomEvent | undefined)?.detail as { left?: number; top?: number } | undefined;
+      const { left, top } = placeAt(detail);
+      const x1 = left, y1 = top, x2 = left + 140, y2 = top;
+      const line = new fabric.Line([x1, y1, x2, y2], {
+        stroke: "#111", strokeWidth: 2, name: `arrow-line-${Date.now()}`,
+      });
+      // Arrow head as triangle at the end
+      const head = new fabric.Triangle({
+        left: x2 - 6, top: y2 - 8, width: 16, height: 14,
+        fill: "#111", angle: 90, name: `arrow-head-${Date.now()}`,
+        originX: "center", originY: "center",
+      });
+      const group = new fabric.Group([line, head], {
+        left, top: top - 8, name: `arrow-${Date.now()}`,
+      });
+      c.add(group); c.setActiveObject(group); c.renderAll(); setTool("select");
+    };
+
+    const addImage = async (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        dataUrl: string;
+        fieldTitle?: string;
+        isDynamic?: boolean;
+        left?: number;
+        top?: number;
+      };
+      const { fabric } = await import("fabric");
+      fabric.Image.fromURL(detail.dataUrl, (img) => {
         const max = Math.min(cfg.widthPx * 0.32, cfg.heightPx * 0.38);
         const s = Math.min(max / (img.width || 1), max / (img.height || 1), 1);
-        img.set({ left: 36, top: 50, scaleX: s, scaleY: s, name: `img-${Date.now()}` });
+        const left = detail.left ?? 36;
+        const top = detail.top ?? 50;
+        img.set({
+          left,
+          top,
+          scaleX: s,
+          scaleY: s,
+          name: `img-${Date.now()}`,
+          data: {
+            fieldTitle: detail.fieldTitle || "",
+            // default: static (same on all cards). User can enable dynamic for per-card photos.
+            isDynamic: detail.isDynamic === true,
+            isPhoto: detail.isDynamic === true,
+          },
+        });
         c.add(img); c.setActiveObject(img); c.renderAll();
+        // Sync selection meta so Properties panel shows field title controls
+        useEditorStore.getState().setSelected(
+          img.name || "img",
+          "image",
+          "",
+          {
+            fieldTitle: detail.fieldTitle || "",
+            isDynamic: detail.isDynamic === true,
+            defaultText: "",
+          }
+        );
       }, { crossOrigin: "anonymous" });
       setTool("select");
     };
@@ -504,6 +612,21 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
             defaultText: (style.defaultText as string) ?? useEditorStore.getState().selectedMeta.defaultText,
           });
         }
+      } else if (obj.type === "image") {
+        // Allow fieldTitle / isDynamic on images (photo vs signature/logo)
+        if (style.fieldTitle !== undefined || style.isDynamic !== undefined) {
+          obj.data = {
+            ...(obj.data || {}),
+            ...(style.fieldTitle !== undefined ? { fieldTitle: style.fieldTitle } : {}),
+            ...(style.isDynamic !== undefined ? { isDynamic: style.isDynamic } : {}),
+          };
+          c.renderAll();
+          pushHistory(c);
+          setSelectedMeta({
+            fieldTitle: (style.fieldTitle as string) ?? useEditorStore.getState().selectedMeta.fieldTitle,
+            isDynamic: (style.isDynamic as boolean) ?? useEditorStore.getState().selectedMeta.isDynamic,
+          });
+        }
       }
     };
 
@@ -590,7 +713,8 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       };
       const obj = c.getActiveObject();
       if (!obj) return;
-      if (obj.type === "rect" || obj.type === "circle" || obj.type === "line") {
+      const shapeTypes = new Set(["rect", "circle", "ellipse", "triangle", "polygon", "line", "group"]);
+      if (shapeTypes.has(obj.type || "")) {
         if (style.fill !== undefined && obj.type !== "line") obj.set("fill", style.fill);
         if (style.stroke !== undefined) obj.set("stroke", style.stroke);
         if (style.strokeWidth !== undefined) obj.set("strokeWidth", style.strokeWidth);
@@ -763,9 +887,13 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
 
     const list: [string, EventListener][] = [
       ["editor:add-text", addText as EventListener],
-      ["editor:add-rect", addRect],
-      ["editor:add-circle", addCircle],
-      ["editor:add-line", addLine],
+      ["editor:add-rect", addRect as EventListener],
+      ["editor:add-circle", addCircle as EventListener],
+      ["editor:add-ellipse", addEllipse as EventListener],
+      ["editor:add-triangle", addTriangle as EventListener],
+      ["editor:add-star", addStar as EventListener],
+      ["editor:add-line", addLine as EventListener],
+      ["editor:add-arrow", addArrow as EventListener],
       ["editor:add-image", addImage as EventListener],
       ["editor:add-qr", addQr as EventListener],
       ["editor:update-qr", updateQr as EventListener],
@@ -811,26 +939,339 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     };
   }, [ready, cfg.widthPx, cfg.heightPx, pushHistory, setTool, undoSide, redoSide, initSideHistory, setSelectedMeta]);
 
+  // Premiere-style tools:
+  // - text: click to place
+  // - shapes/lines: click-drag to draw size, then can resize with handles
   useEffect(() => {
-    if (!ready) return;
-    if (tool === "text") {
-      window.dispatchEvent(new CustomEvent("editor:add-text", {
-        detail: { fieldTitle: "", defaultText: "Text", isDynamic: true },
-      }));
-    }
-    if (tool === "rect") window.dispatchEvent(new Event("editor:add-rect"));
-    if (tool === "circle") window.dispatchEvent(new Event("editor:add-circle"));
-    if (tool === "line") window.dispatchEvent(new Event("editor:add-line"));
-  }, [tool, ready]);
+    const c = fabricRef.current;
+    if (!c || !ready) return;
+
+    const shapeTools = new Set([
+      "rect", "circle", "ellipse", "triangle", "star", "line", "arrow",
+    ]);
+    const placingTools = new Set(["text", ...shapeTools]);
+    const isPlacingMode = placingTools.has(tool);
+
+    c.selection = !isPlacingMode;
+    c.defaultCursor = isPlacingMode ? "crosshair" : "default";
+    c.hoverCursor = isPlacingMode ? "crosshair" : "move";
+    c.getObjects().forEach((o) => {
+      const skip = (o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport;
+      if (!skip) {
+        o.selectable = !isPlacingMode;
+        o.evented = !isPlacingMode;
+      }
+    });
+
+    let drawing = false;
+    let startX = 0;
+    let startY = 0;
+    let draft: FabricObject | null = null;
+    let fabricMod: typeof import("fabric").fabric | null = null;
+
+    const finishDraft = () => {
+      if (!draft) return;
+      // Drop tiny accidental clicks
+      const b = draft.getBoundingRect(true, true);
+      if (b.width < 4 && b.height < 4 && draft.type !== "i-text") {
+        c.remove(draft);
+      } else {
+        draft.setCoords();
+        c.setActiveObject(draft);
+        pushHistory(c);
+      }
+      draft = null;
+      drawing = false;
+      setTool("select");
+      c.requestRenderAll();
+    };
+
+    const onMouseDown = async (opt: { e?: Event }) => {
+      const currentTool = useEditorStore.getState().tool;
+      if (!placingTools.has(currentTool)) return;
+      const pointer = c.getPointer(opt.e as MouseEvent);
+      startX = pointer.x;
+      startY = pointer.y;
+
+      // Text: single click place
+      if (currentTool === "text") {
+        window.dispatchEvent(
+          new CustomEvent("editor:add-text", {
+            detail: { left: startX, top: startY, fieldTitle: "", defaultText: "Text", isDynamic: true },
+          })
+        );
+        return;
+      }
+
+      if (!shapeTools.has(currentTool)) return;
+      drawing = true;
+      if (!fabricMod) {
+        const m = await import("fabric");
+        fabricMod = m.fabric;
+      }
+      const fabric = fabricMod!;
+
+      if (currentTool === "rect") {
+        draft = new fabric.Rect({
+          left: startX, top: startY, width: 1, height: 1,
+          fill: "#3b82f6", rx: 2, ry: 2, name: `rect-${Date.now()}`,
+          originX: "left", originY: "top",
+        });
+      } else if (currentTool === "circle") {
+        draft = new fabric.Circle({
+          left: startX, top: startY, radius: 1, fill: "#06b6d4",
+          name: `circle-${Date.now()}`,
+          originX: "left", originY: "top",
+          data: { fieldTitle: "Photo", isDynamic: true, isPhoto: true },
+        });
+      } else if (currentTool === "ellipse") {
+        draft = new fabric.Ellipse({
+          left: startX, top: startY, rx: 1, ry: 1, fill: "#8b5cf6",
+          name: `ellipse-${Date.now()}`,
+          originX: "left", originY: "top",
+        });
+      } else if (currentTool === "triangle") {
+        draft = new fabric.Triangle({
+          left: startX, top: startY, width: 1, height: 1, fill: "#f59e0b",
+          name: `triangle-${Date.now()}`,
+          originX: "left", originY: "top",
+        });
+      } else if (currentTool === "star") {
+        const points: { x: number; y: number }[] = [];
+        const spikes = 5;
+        for (let i = 0; i < spikes * 2; i++) {
+          const r = i % 2 === 0 ? 1 : 0.45;
+          const a = (Math.PI / spikes) * i - Math.PI / 2;
+          points.push({ x: r * Math.cos(a), y: r * Math.sin(a) });
+        }
+        draft = new fabric.Polygon(points, {
+          left: startX, top: startY, fill: "#ef4444",
+          name: `star-${Date.now()}`,
+          originX: "left", originY: "top",
+          scaleX: 1, scaleY: 1,
+        });
+      } else if (currentTool === "line") {
+        draft = new fabric.Line([startX, startY, startX + 1, startY], {
+          stroke: "#111111", strokeWidth: 2, name: `line-${Date.now()}`,
+        });
+      } else if (currentTool === "arrow") {
+        draft = new fabric.Line([startX, startY, startX + 1, startY], {
+          stroke: "#111111", strokeWidth: 2, name: `arrow-${Date.now()}`,
+          data: { isArrow: true },
+        });
+      }
+
+      if (draft) {
+        draft.selectable = false;
+        draft.evented = false;
+        c.add(draft);
+        c.requestRenderAll();
+      }
+    };
+
+    const onMouseMove = (opt: { e?: Event }) => {
+      if (!drawing || !draft) return;
+      const pointer = c.getPointer(opt.e as MouseEvent);
+      const x = pointer.x;
+      const y = pointer.y;
+      const w = Math.abs(x - startX);
+      const h = Math.abs(y - startY);
+      const left = Math.min(startX, x);
+      const top = Math.min(startY, y);
+
+      if (draft.type === "rect" || draft.type === "triangle") {
+        draft.set({ left, top, width: Math.max(1, w), height: Math.max(1, h) });
+      } else if (draft.type === "circle") {
+        const r = Math.max(w, h) / 2;
+        draft.set({ left, top, radius: Math.max(1, r) });
+      } else if (draft.type === "ellipse") {
+        (draft as import("fabric").fabric.Ellipse).set({
+          left, top, rx: Math.max(1, w / 2), ry: Math.max(1, h / 2),
+        });
+      } else if (draft.type === "polygon") {
+        // Scale star from drag size
+        const s = Math.max(w, h) / 2;
+        draft.set({ left, top, scaleX: Math.max(1, s), scaleY: Math.max(1, s) });
+      } else if (draft.type === "line") {
+        (draft as import("fabric").fabric.Line).set({ x1: startX, y1: startY, x2: x, y2: y });
+      }
+      draft.setCoords();
+      c.requestRenderAll();
+    };
+
+    const onMouseUp = async () => {
+      if (!drawing || !draft) return;
+      // Convert plain line marked as arrow into group with head
+      if ((draft as FabricObject & { data?: { isArrow?: boolean } }).data?.isArrow && draft.type === "line") {
+        const line = draft as import("fabric").fabric.Line;
+        const x1 = line.x1 || 0;
+        const y1 = line.y1 || 0;
+        const x2 = line.x2 || 0;
+        const y2 = line.y2 || 0;
+        c.remove(draft);
+        if (!fabricMod) {
+          const m = await import("fabric");
+          fabricMod = m.fabric;
+        }
+        const fabric = fabricMod!;
+        const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+        const body = new fabric.Line([x1, y1, x2, y2], { stroke: "#111", strokeWidth: 2 });
+        const head = new fabric.Triangle({
+          left: x2, top: y2, width: 14, height: 12,
+          fill: "#111", angle: angle + 90,
+          originX: "center", originY: "center",
+        });
+        draft = new fabric.Group([body, head], { name: `arrow-${Date.now()}` });
+        c.add(draft);
+      }
+      finishDraft();
+    };
+
+    c.on("mouse:down", onMouseDown);
+    c.on("mouse:move", onMouseMove);
+    c.on("mouse:up", onMouseUp);
+
+    return () => {
+      c.off("mouse:down", onMouseDown);
+      c.off("mouse:move", onMouseMove);
+      c.off("mouse:up", onMouseUp);
+      c.selection = true;
+      c.defaultCursor = "default";
+      c.hoverCursor = "move";
+      c.getObjects().forEach((o) => {
+        if (!(o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport) {
+          o.selectable = true;
+          o.evented = true;
+        }
+      });
+    };
+  }, [ready, tool, pushHistory, setTool]);
+
+  // Canva-style alignment guides while dragging
+  useEffect(() => {
+    const c = fabricRef.current;
+    if (!c || !ready) return;
+
+    let guideLines: import("fabric").fabric.Line[] = [];
+    const SNAP = 6;
+
+    const clearGuides = () => {
+      guideLines.forEach((g) => c.remove(g));
+      guideLines = [];
+    };
+
+    const onMoving = async (e: { target?: FabricObject }) => {
+      const obj = e.target;
+      if (!obj) return;
+      clearGuides();
+      const { fabric } = await import("fabric");
+      const bound = obj.getBoundingRect(true, true);
+      const cx = bound.left + bound.width / 2;
+      const cy = bound.top + bound.height / 2;
+      const others = c.getObjects().filter((o) => o !== obj && !(o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport);
+
+      const vTargets: number[] = [0, cfg.widthPx / 2, cfg.widthPx];
+      const hTargets: number[] = [0, cfg.heightPx / 2, cfg.heightPx];
+      others.forEach((o) => {
+        const b = o.getBoundingRect(true, true);
+        vTargets.push(b.left, b.left + b.width / 2, b.left + b.width);
+        hTargets.push(b.top, b.top + b.height / 2, b.top + b.height);
+      });
+
+      let snapDx = 0;
+      let snapDy = 0;
+      let bestV = SNAP + 1;
+      let bestH = SNAP + 1;
+      let guideV: number | null = null;
+      let guideH: number | null = null;
+
+      // Vertical snap (x)
+      for (const t of vTargets) {
+        const dLeft = Math.abs(bound.left - t);
+        const dCx = Math.abs(cx - t);
+        const dRight = Math.abs(bound.left + bound.width - t);
+        if (dLeft < bestV) { bestV = dLeft; snapDx = t - bound.left; guideV = t; }
+        if (dCx < bestV) { bestV = dCx; snapDx = t - cx; guideV = t; }
+        if (dRight < bestV) { bestV = dRight; snapDx = t - (bound.left + bound.width); guideV = t; }
+      }
+      // Horizontal snap (y)
+      for (const t of hTargets) {
+        const dTop = Math.abs(bound.top - t);
+        const dCy = Math.abs(cy - t);
+        const dBottom = Math.abs(bound.top + bound.height - t);
+        if (dTop < bestH) { bestH = dTop; snapDy = t - bound.top; guideH = t; }
+        if (dCy < bestH) { bestH = dCy; snapDy = t - cy; guideH = t; }
+        if (dBottom < bestH) { bestH = dBottom; snapDy = t - (bound.top + bound.height); guideH = t; }
+      }
+
+      if (bestV <= SNAP) {
+        obj.set("left", (obj.left || 0) + snapDx);
+        obj.setCoords();
+        if (guideV !== null) {
+          const line = new fabric.Line([guideV, 0, guideV, cfg.heightPx], {
+            stroke: "#f43f5e",
+            strokeWidth: 1,
+            selectable: false,
+            evented: false,
+            excludeFromExport: true,
+            opacity: 0.85,
+          });
+          c.add(line);
+          guideLines.push(line);
+        }
+      }
+      if (bestH <= SNAP) {
+        obj.set("top", (obj.top || 0) + snapDy);
+        obj.setCoords();
+        if (guideH !== null) {
+          const line = new fabric.Line([0, guideH, cfg.widthPx, guideH], {
+            stroke: "#f43f5e",
+            strokeWidth: 1,
+            selectable: false,
+            evented: false,
+            excludeFromExport: true,
+            opacity: 0.85,
+          });
+          c.add(line);
+          guideLines.push(line);
+        }
+      }
+      c.requestRenderAll();
+    };
+
+    const onModified = () => clearGuides();
+    const onSelCleared = () => clearGuides();
+
+    c.on("object:moving", onMoving);
+    c.on("object:modified", onModified);
+    c.on("selection:cleared", onSelCleared);
+
+    return () => {
+      clearGuides();
+      c.off("object:moving", onMoving);
+      c.off("object:modified", onModified);
+      c.off("selection:cleared", onSelCleared);
+    };
+  }, [ready, cfg.widthPx, cfg.heightPx]);
 
   const scale = fitScale * (zoom / 100);
   const dw = cfg.widthPx * scale;
   const dh = cfg.heightPx * scale;
+  const isPlacing =
+    tool === "text" ||
+    tool === "rect" ||
+    tool === "circle" ||
+    tool === "ellipse" ||
+    tool === "triangle" ||
+    tool === "star" ||
+    tool === "line" ||
+    tool === "arrow";
 
   return (
     <div
       ref={containerRef}
       className="flex h-full w-full items-center justify-center overflow-hidden bg-muted/20 p-3"
+      style={{ cursor: isPlacing ? "crosshair" : undefined }}
     >
       <div
         className="relative shrink-0 bg-white shadow-2xl"

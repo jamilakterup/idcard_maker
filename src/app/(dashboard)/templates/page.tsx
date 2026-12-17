@@ -85,7 +85,7 @@ export default function TemplatesPage() {
                     <img
                       src={t.thumbnail}
                       alt={t.templateName}
-                      className="h-full w-full object-contain bg-white"
+                      className="h-full w-full object-contain bg-white/20"
                     />
                   ) : (
                     <CreditCard className="h-10 w-10 text-primary/40" />

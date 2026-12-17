@@ -645,7 +645,7 @@ export default function BulkPage() {
                   <Loader2 className="h-8 w-8 animate-spin text-primary" />
                 </div>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   {templates.map((t) => (
                     <button
                       key={t._id}
@@ -656,7 +656,7 @@ export default function BulkPage() {
                         templateId === t._id ? "border-primary bg-primary/10" : "border-border hover:bg-muted"
                       )}
                     >
-                      <div className="aspect-[3/4] max-h-36 mb-2 rounded bg-muted flex items-center justify-center overflow-hidden">
+                      <div className="aspect-[1] max-h-36 mb-2 rounded bg-muted flex items-center justify-center overflow-hidden">
                         {t.thumbnail ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img src={t.thumbnail} alt="" className="h-full w-full object-contain" />
