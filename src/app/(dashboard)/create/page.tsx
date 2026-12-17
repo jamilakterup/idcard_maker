@@ -94,7 +94,7 @@ export default function CreatePage() {
     setTextStyle, setSetupDone, setSelectedText,
     setSelectedMeta, addDynamicField, removeDynamicField,
     syncDynamicFieldsFromDesigns, setHydrating, setHydrateError, isHydrating, hydrateError,
-    setSideJson,
+    setSideJson, pushSideHistory,
   } = useEditorStore();
 
   const searchParams = useSearchParams();
@@ -504,6 +504,8 @@ export default function CreatePage() {
   const loadTid = searchParams.get("template") || searchParams.get("use");
   const isText = selectedType === "i-text" || selectedType === "text";
   const isImage = selectedType === "image";
+  const isQrObj = isImage && !!selectedMeta.isQr;
+  const isPhotoImg = isImage && !selectedMeta.isQr;
   const isShape =
     selectedType === "rect" ||
     selectedType === "circle" ||
@@ -679,7 +681,23 @@ export default function CreatePage() {
         {/* Center */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border px-2 py-1.5">
-            <Tabs value={side} onValueChange={(v) => setSide(v as "front" | "back")}>
+            <Tabs
+              value={side}
+              onValueChange={async (v) => {
+                const next = v as "front" | "back";
+                if (next === side) return;
+                // Always persist current canvas before switching so nothing is lost
+                try {
+                  const currentJson = await getCanvasJson();
+                  if (currentJson) {
+                    pushSideHistory(side, currentJson);
+                  }
+                } catch {
+                  /* ignore — still switch */
+                }
+                setSide(next);
+              }}
+            >
               <TabsList className="h-8">
                 <TabsTrigger value="front" className="text-xs px-2 h-7">Front</TabsTrigger>
                 <TabsTrigger value="back" className="text-xs px-2 h-7">Back</TabsTrigger>
@@ -747,7 +765,8 @@ export default function CreatePage() {
                 <ul className="list-disc pl-3.5 space-y-1">
                   <li><b>Text</b> — click canvas to place</li>
                   <li><b>Shape / Line</b> — drag on canvas to draw size</li>
-                  <li>Pink lines = alignment guides while moving</li>
+                  <li>Purple guides + distance labels while moving</li>
+                  <li>Front / Back tabs keep designs separate</li>
                   <li>Select an object to edit its options here</li>
                 </ul>
               </div>
@@ -848,8 +867,19 @@ export default function CreatePage() {
               </div>
             )}
 
-            {/* Image — simple modes */}
-            {isImage && (
+            {/* QR selected — no CSV photo type needed */}
+            {isQrObj && (
+              <div className="space-y-2 border-t border-border pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">QR Code</p>
+                <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-[11px] leading-relaxed">
+                  <span className="font-semibold text-primary">QR</span>
+                  <span className="text-muted-foreground"> — data is filled from the QR Content template below (CSV columns in the template, not a photo field).</span>
+                </div>
+              </div>
+            )}
+
+            {/* Image — simple modes (not QR) */}
+            {isPhotoImg && (
               <div className="space-y-3 border-t border-border pt-3">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Image</p>
                 <div className="space-y-1.5">
@@ -867,7 +897,7 @@ export default function CreatePage() {
                         setSelectedMeta({ isDynamic: false, fieldTitle: selectedMeta.fieldTitle || "Logo" });
                         window.dispatchEvent(
                           new CustomEvent("editor:apply-style", {
-                            detail: { isDynamic: false, fieldTitle: selectedMeta.fieldTitle || "Logo" },
+                            detail: { isDynamic: false, fieldTitle: selectedMeta.fieldTitle || "Logo", photoFit: "contain" },
                           })
                         );
                       }}
@@ -887,7 +917,7 @@ export default function CreatePage() {
                         setSelectedMeta({ isDynamic: true, fieldTitle: selectedMeta.fieldTitle || "Photo" });
                         window.dispatchEvent(
                           new CustomEvent("editor:apply-style", {
-                            detail: { isDynamic: true, fieldTitle: selectedMeta.fieldTitle || "Photo" },
+                            detail: { isDynamic: true, fieldTitle: selectedMeta.fieldTitle || "Photo", photoFit: "contain" },
                           })
                         );
                       }}
@@ -918,7 +948,7 @@ export default function CreatePage() {
                     <p className="text-[10px] text-muted-foreground leading-snug pt-0.5">
                       Bulk: upload photos named like <code className="text-foreground">ID.jpg</code> or{" "}
                       <code className="text-foreground">Name.png</code> matching this CSV column value.
-                      Or put image URL in that CSV column.
+                      Or put image URL in that CSV column. Full photo is scaled to fit the box (no crop).
                     </p>
                   </div>
                 )}
@@ -1098,6 +1128,31 @@ export default function CreatePage() {
                     </Button>
                   ))}
                 </div>
+                <p className="text-[10px] text-muted-foreground pt-1">Multi-select (Shift+click) then distribute:</p>
+                <div className="grid grid-cols-2 gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[10px]"
+                    onClick={() =>
+                      window.dispatchEvent(new CustomEvent("editor:distribute", { detail: "horizontal" }))
+                    }
+                  >
+                    Distribute H
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[10px]"
+                    onClick={() =>
+                      window.dispatchEvent(new CustomEvent("editor:distribute", { detail: "vertical" }))
+                    }
+                  >
+                    Distribute V
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -1177,23 +1232,22 @@ export default function CreatePage() {
               </p>
             </div>
 
-            {/* Detected CSV fields */}
-            <div className="space-y-2 border-t border-border pt-3">
+            {/* Detected CSV fields — Front / Back separate */}
+            <div className="space-y-3 border-t border-border pt-3">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">CSV fields</p>
               {(() => {
                 try {
                   const frontFields = extractFieldsFromDesign(
                     frontJson ? JSON.parse(frontJson) : {},
                     "front"
-                  ).filter((f) => f.isDynamic);
+                  ).filter((f) => f.isDynamic && f.type !== "qr");
                   const backFields = extractFieldsFromDesign(
                     backJson ? JSON.parse(backJson) : {},
                     "back"
-                  ).filter((f) => f.isDynamic);
-                  const all = Array.from(
-                    new Set([...frontFields, ...backFields].map((f) => f.fieldTitle))
-                  );
-                  if (!all.length) {
+                  ).filter((f) => f.isDynamic && f.type !== "qr");
+                  const frontNames = Array.from(new Set(frontFields.map((f) => f.fieldTitle)));
+                  const backNames = Array.from(new Set(backFields.map((f) => f.fieldTitle)));
+                  if (!frontNames.length && !backNames.length) {
                     return (
                       <p className="text-[11px] text-muted-foreground">
                         Select text → set “CSV column name”. Those names become Excel headers.
@@ -1201,10 +1255,41 @@ export default function CreatePage() {
                     );
                   }
                   return (
-                    <div className="flex flex-wrap gap-1">
-                      {all.map((f) => (
-                        <span key={f} className="rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[11px]">{f}</span>
-                      ))}
+                    <div className="space-y-2.5">
+                      <div>
+                        <p className="text-[10px] font-medium text-muted-foreground mb-1 flex items-center gap-1">
+                          <span className={side === "front" ? "text-primary" : ""}>Front</span>
+                          {side === "front" && (
+                            <span className="rounded bg-primary/15 text-primary px-1 py-px text-[9px]">editing</span>
+                          )}
+                        </p>
+                        {frontNames.length ? (
+                          <div className="flex flex-wrap gap-1">
+                            {frontNames.map((f) => (
+                              <span key={`f-${f}`} className="rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 px-2 py-0.5 text-[11px]">{f}</span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-muted-foreground/70">No fields on front</p>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-medium text-muted-foreground mb-1 flex items-center gap-1">
+                          <span className={side === "back" ? "text-primary" : ""}>Back</span>
+                          {side === "back" && (
+                            <span className="rounded bg-primary/15 text-primary px-1 py-px text-[9px]">editing</span>
+                          )}
+                        </p>
+                        {backNames.length ? (
+                          <div className="flex flex-wrap gap-1">
+                            {backNames.map((f) => (
+                              <span key={`b-${f}`} className="rounded-full bg-violet-500/15 text-violet-600 dark:text-violet-400 px-2 py-0.5 text-[11px]">{f}</span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-muted-foreground/70">No fields on back</p>
+                        )}
+                      </div>
                     </div>
                   );
                 } catch {

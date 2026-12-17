@@ -382,7 +382,9 @@ export default function BulkPage() {
 
       try {
         if (obj.type === "image") {
-          // Cover-fit into the same display box, preserving any stored pan (crop origin)
+          // Fit into the same display box.
+          // - shape/clip or photoFit=cover → object-fit: cover (may crop)
+          // - free image / photoFit=contain → object-fit: contain (full image, no crop)
           const displayW = (obj.width || 1) * (obj.scaleX || 1);
           const displayH = (obj.height || 1) * (obj.scaleY || 1);
           const left = obj.left;
@@ -393,6 +395,9 @@ export default function BulkPage() {
           const panX = typeof data.photoOffsetX === "number" ? data.photoOffsetX : 0;
           const panY = typeof data.photoOffsetY === "number" ? data.photoOffsetY : 0;
           const clipPath = obj.clipPath;
+          const fitMode =
+            (data.photoFit as string) ||
+            (clipPath ? "cover" : "contain");
           await new Promise<void>((resolve, reject) => {
             fabricLib.Image.fromURL(
               src,
@@ -402,30 +407,71 @@ export default function BulkPage() {
                   reject(new Error("photo load failed"));
                   return;
                 }
-                // object-fit: cover — uniform scale, then crop via cropX/cropY
-                const cover = Math.max(displayW / (img.width || 1), displayH / (img.height || 1));
-                const scaledW = (img.width || 1) * cover;
-                const scaledH = (img.height || 1) * cover;
-                // Center crop + user pan (same framing as editor)
-                const cropX = (scaledW - displayW) / 2 - panX;
-                const cropY = (scaledH - displayH) / 2 - panY;
-                img.set({
-                  left,
-                  top,
-                  angle,
-                  name,
-                  scaleX: cover,
-                  scaleY: cover,
-                  // fabric crop is in source image pixels
-                  cropX: Math.max(0, cropX / cover),
-                  cropY: Math.max(0, cropY / cover),
-                  width: displayW / cover,
-                  height: displayH / cover,
-                  data,
-                  originX: obj.originX || "left",
-                  originY: obj.originY || "top",
-                  clipPath: clipPath || undefined,
-                });
+                const iw = img.width || 1;
+                const ih = img.height || 1;
+                if (fitMode === "contain") {
+                  // Full image visible inside the box (uniform scale, letterbox if needed)
+                  const contain = Math.min(displayW / iw, displayH / ih);
+                  const scaledW = iw * contain;
+                  const scaledH = ih * contain;
+                  // Center inside the original display box
+                  const ox = obj.originX || "left";
+                  const oy = obj.originY || "top";
+                  let placeLeft = left;
+                  let placeTop = top;
+                  // Convert box top-left into origin-aware left/top
+                  const boxLeft =
+                    ox === "center" ? left - displayW / 2 : ox === "right" ? left - displayW : left;
+                  const boxTop =
+                    oy === "center" ? top - displayH / 2 : oy === "bottom" ? top - displayH : top;
+                  const centeredLeft = boxLeft + (displayW - scaledW) / 2;
+                  const centeredTop = boxTop + (displayH - scaledH) / 2;
+                  if (ox === "center") placeLeft = centeredLeft + scaledW / 2;
+                  else if (ox === "right") placeLeft = centeredLeft + scaledW;
+                  else placeLeft = centeredLeft;
+                  if (oy === "center") placeTop = centeredTop + scaledH / 2;
+                  else if (oy === "bottom") placeTop = centeredTop + scaledH;
+                  else placeTop = centeredTop;
+                  img.set({
+                    left: placeLeft,
+                    top: placeTop,
+                    angle,
+                    name,
+                    scaleX: contain,
+                    scaleY: contain,
+                    cropX: 0,
+                    cropY: 0,
+                    width: iw,
+                    height: ih,
+                    data: { ...data, photoFit: "contain" },
+                    originX: ox,
+                    originY: oy,
+                    clipPath: undefined,
+                  });
+                } else {
+                  // object-fit: cover — uniform scale, then crop via cropX/cropY
+                  const cover = Math.max(displayW / iw, displayH / ih);
+                  const scaledW = iw * cover;
+                  const scaledH = ih * cover;
+                  const cropX = (scaledW - displayW) / 2 - panX;
+                  const cropY = (scaledH - displayH) / 2 - panY;
+                  img.set({
+                    left,
+                    top,
+                    angle,
+                    name,
+                    scaleX: cover,
+                    scaleY: cover,
+                    cropX: Math.max(0, cropX / cover),
+                    cropY: Math.max(0, cropY / cover),
+                    width: displayW / cover,
+                    height: displayH / cover,
+                    data: { ...data, photoFit: "cover" },
+                    originX: obj.originX || "left",
+                    originY: obj.originY || "top",
+                    clipPath: clipPath || undefined,
+                  });
+                }
                 canvas.remove(obj);
                 canvas.add(img);
                 resolve();

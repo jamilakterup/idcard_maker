@@ -250,7 +250,12 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       fc.on("selection:updated", (e) => syncSelection(e.selected?.[0]));
       fc.on("selection:cleared", () => setSelected(null, null, ""));
       fc.on("object:modified", () => pushHistory(fc!));
-      fc.on("object:added", () => { if (!isRestoringRef.current) pushHistory(fc!); });
+      fc.on("object:added", (ev: { target?: FabricObject }) => {
+        if (isRestoringRef.current) return;
+        const t = ev?.target as (FabricObject & { excludeFromExport?: boolean }) | undefined;
+        if (t?.excludeFromExport) return;
+        pushHistory(fc!);
+      });
       fc.on("object:removed", () => { if (!isRestoringRef.current) pushHistory(fc!); });
       fc.on("text:changed", (e) => {
         const t = e.target as { text?: string } | undefined;
@@ -279,9 +284,22 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     const c = fabricRef.current;
     if (!c || !ready) return;
     if (sideRef.current === side) return;
+    const prevSide = sideRef.current;
     sideRef.current = side;
 
-    // Save current canvas to previous side before switch is already done by store
+    // Safety: serialize whatever is on the canvas into the previous side
+    // (create/page also saves before setSide; this is a second guard)
+    try {
+      if (!isRestoringRef.current) {
+        const prevJson = serialize(c);
+        if (prevJson && prevJson.length > 20) {
+          pushSideHistory(prevSide, prevJson);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
     const st = useEditorStore.getState();
     const json = side === "front" ? st.frontJson : st.backJson;
     isRestoringRef.current = true;
@@ -300,7 +318,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       const empty = serialize(c);
       initSideHistory(side, empty);
     }
-  }, [side, ready, setHistoryFlags, initSideHistory]);
+  }, [side, ready, setHistoryFlags, initSideHistory, pushSideHistory]);
 
   // Event handlers
   useEffect(() => {
@@ -459,6 +477,8 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
             // default: static (same on all cards). User can enable dynamic for per-card photos.
             isDynamic: detail.isDynamic === true,
             isPhoto: detail.isDynamic === true,
+            // free image (no clip): show full photo scaled to fit (contain), never crop
+            photoFit: "contain",
           },
         });
         c.add(img); c.setActiveObject(img); c.renderAll();
@@ -593,15 +613,55 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
 
     const applyStyle = (e: Event) => {
       const style = (e as CustomEvent).detail as Record<string, unknown>;
-      const obj = c.getActiveObject() as (FabricObject & Record<string, unknown> & { data?: Record<string, unknown> }) | undefined;
+      const obj = c.getActiveObject() as (FabricObject & Record<string, unknown> & {
+        data?: Record<string, unknown>;
+        originX?: string;
+        originY?: string;
+        left?: number;
+        top?: number;
+        getBoundingRect?: (a?: boolean, b?: boolean) => { left: number; top: number; width: number; height: number };
+        width?: number;
+        height?: number;
+        scaleX?: number;
+        scaleY?: number;
+      }) | undefined;
       if (!obj) return;
       if (obj.type === "i-text" || obj.type === "text") {
+        // When changing textAlign, lock visual anchor so bulk text of different lengths stays aligned
+        if (typeof style.textAlign === "string") {
+          const align = style.textAlign as string;
+          const bound = obj.getBoundingRect?.(true, true);
+          const oldOx = obj.originX || "left";
+          const oldOy = obj.originY || "top";
+          // current visual center / edges
+          const visLeft = bound?.left ?? (obj.left || 0);
+          const visTop = bound?.top ?? (obj.top || 0);
+          const visW = bound?.width ?? ((obj.width || 0) * (obj.scaleX || 1));
+          const visH = bound?.height ?? ((obj.height || 0) * (obj.scaleY || 1));
+          let newOx: string = oldOx;
+          if (align === "center") newOx = "center";
+          else if (align === "right") newOx = "right";
+          else newOx = "left";
+          // Keep the same visual position after origin change
+          let newLeft = obj.left || 0;
+          if (newOx === "center") newLeft = visLeft + visW / 2;
+          else if (newOx === "right") newLeft = visLeft + visW;
+          else newLeft = visLeft;
+          obj.set({
+            originX: newOx,
+            left: newLeft,
+            textAlign: align,
+          } as never);
+          // drop textAlign from generic loop below
+          delete style.textAlign;
+        }
         Object.entries(style).forEach(([k, v]) => {
           if (k === "text") obj.set("text", v as string);
           else if (k === "fieldTitle" || k === "isDynamic" || k === "defaultText") {
             obj.data = { ...(obj.data || {}), [k]: v };
           } else obj.set(k as keyof FabricObject, v as never);
         });
+        obj.setCoords?.();
         c.renderAll();
         pushHistory(c);
         if (typeof style.text === "string") useEditorStore.getState().setSelectedText(style.text);
@@ -614,11 +674,18 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         }
       } else if (obj.type === "image") {
         // Allow fieldTitle / isDynamic on images (photo vs signature/logo)
-        if (style.fieldTitle !== undefined || style.isDynamic !== undefined) {
+        // Also store photoFit: free images use contain; shape-clipped use cover
+        if (style.fieldTitle !== undefined || style.isDynamic !== undefined || style.photoFit !== undefined) {
+          const isDyn = style.isDynamic !== undefined
+            ? (style.isDynamic as boolean)
+            : !!(obj.data as { isDynamic?: boolean } | undefined)?.isDynamic;
+          const hasClip = !!(obj as { clipPath?: unknown }).clipPath;
+          const defaultFit = hasClip ? "cover" : "contain";
           obj.data = {
             ...(obj.data || {}),
             ...(style.fieldTitle !== undefined ? { fieldTitle: style.fieldTitle } : {}),
-            ...(style.isDynamic !== undefined ? { isDynamic: style.isDynamic } : {}),
+            ...(style.isDynamic !== undefined ? { isDynamic: style.isDynamic, isPhoto: isDyn } : {}),
+            photoFit: (style.photoFit as string) || (obj.data as { photoFit?: string } | undefined)?.photoFit || defaultFit,
           };
           c.renderAll();
           pushHistory(c);
@@ -930,20 +997,73 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
 
     const alignOnCanvas = (e: Event) => {
       const where = (e as CustomEvent).detail as string;
-      const obj = c.getActiveObject();
-      if (!obj) return;
-      const bound = obj.getBoundingRect(true, true);
-      if (where === "left") obj.set("left", (obj.left || 0) - bound.left);
-      if (where === "right") obj.set("left", (obj.left || 0) + (cfg.widthPx - bound.left - bound.width));
-      if (where === "top") obj.set("top", (obj.top || 0) - bound.top);
-      if (where === "bottom") obj.set("top", (obj.top || 0) + (cfg.heightPx - bound.top - bound.height));
-      if (where === "hcenter") obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
-      if (where === "vcenter") obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
-      if (where === "center") {
-        obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
-        obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
+      // Support multi-select: align each object (or active group) to canvas edges
+      const active = c.getActiveObject();
+      if (!active) return;
+      const targets =
+        active.type === "activeSelection"
+          ? (active as import("fabric").fabric.ActiveSelection).getObjects()
+          : [active];
+      targets.forEach((obj) => {
+        const bound = obj.getBoundingRect(true, true);
+        if (where === "left") obj.set("left", (obj.left || 0) - bound.left);
+        if (where === "right") obj.set("left", (obj.left || 0) + (cfg.widthPx - bound.left - bound.width));
+        if (where === "top") obj.set("top", (obj.top || 0) - bound.top);
+        if (where === "bottom") obj.set("top", (obj.top || 0) + (cfg.heightPx - bound.top - bound.height));
+        if (where === "hcenter") obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
+        if (where === "vcenter") obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
+        if (where === "center") {
+          obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
+          obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
+        }
+        obj.setCoords();
+      });
+      c.renderAll();
+      pushHistory(c);
+    };
+
+    const distributeObjects = (e: Event) => {
+      const dir = (e as CustomEvent).detail as string;
+      const active = c.getActiveObject();
+      if (!active || active.type !== "activeSelection") return;
+      const objs = (active as import("fabric").fabric.ActiveSelection).getObjects();
+      if (objs.length < 3) return;
+
+      if (dir === "horizontal") {
+        const sorted = [...objs].sort(
+          (a, b) => a.getBoundingRect(true, true).left - b.getBoundingRect(true, true).left
+        );
+        const first = sorted[0].getBoundingRect(true, true);
+        const last = sorted[sorted.length - 1].getBoundingRect(true, true);
+        const totalWidth = sorted.reduce((s, o) => s + o.getBoundingRect(true, true).width, 0);
+        const span = last.left + last.width - first.left;
+        const gap = (span - totalWidth) / (sorted.length - 1);
+        let cursor = first.left;
+        sorted.forEach((o) => {
+          const b = o.getBoundingRect(true, true);
+          const dx = cursor - b.left;
+          o.set("left", (o.left || 0) + dx);
+          o.setCoords();
+          cursor += b.width + gap;
+        });
+      } else {
+        const sorted = [...objs].sort(
+          (a, b) => a.getBoundingRect(true, true).top - b.getBoundingRect(true, true).top
+        );
+        const first = sorted[0].getBoundingRect(true, true);
+        const last = sorted[sorted.length - 1].getBoundingRect(true, true);
+        const totalHeight = sorted.reduce((s, o) => s + o.getBoundingRect(true, true).height, 0);
+        const span = last.top + last.height - first.top;
+        const gap = (span - totalHeight) / (sorted.length - 1);
+        let cursor = first.top;
+        sorted.forEach((o) => {
+          const b = o.getBoundingRect(true, true);
+          const dy = cursor - b.top;
+          o.set("top", (o.top || 0) + dy);
+          o.setCoords();
+          cursor += b.height + gap;
+        });
       }
-      obj.setCoords();
       c.renderAll();
       pushHistory(c);
     };
@@ -993,6 +1113,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       ["editor:nudge", nudge as EventListener],
       ["editor:set-position", setPosition as EventListener],
       ["editor:align", alignOnCanvas as EventListener],
+      ["editor:distribute", distributeObjects as EventListener],
     ];
     list.forEach(([n, h]) => window.addEventListener(n, h));
 
@@ -1226,33 +1347,56 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     };
   }, [ready, tool, pushHistory, setTool]);
 
-  // Canva-style alignment guides while dragging
+  // Canva/Figma-style alignment guides + spacing labels while dragging (sync — no async lag)
   useEffect(() => {
     const c = fabricRef.current;
     if (!c || !ready) return;
 
-    let guideLines: import("fabric").fabric.Line[] = [];
-    const SNAP = 6;
+    let disposed = false;
+    let guideObjs: FabricObject[] = [];
+    const SNAP = 8;
+    const SPACING_SHOW = 120;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let fabricMod: any = null;
 
     const clearGuides = () => {
-      guideLines.forEach((g) => c.remove(g));
-      guideLines = [];
+      if (!guideObjs.length) return;
+      guideObjs.forEach((g) => {
+        try { c.remove(g); } catch { /* ignore */ }
+      });
+      guideObjs = [];
     };
 
-    const onMoving = async (e: { target?: FabricObject }) => {
+    const ensureFabric = async () => {
+      if (fabricMod) return fabricMod;
+      const m = await import("fabric");
+      fabricMod = m.fabric;
+      return fabricMod;
+    };
+
+    // Preload so first drag is instant
+    void ensureFabric();
+
+    const onMoving = (e: { target?: FabricObject }) => {
       const obj = e.target;
-      if (!obj) return;
+      if (!obj || !fabricMod) return;
+      const fabric = fabricMod;
       clearGuides();
-      const { fabric } = await import("fabric");
-      const bound = obj.getBoundingRect(true, true);
-      const cx = bound.left + bound.width / 2;
-      const cy = bound.top + bound.height / 2;
-      const others = c.getObjects().filter((o) => o !== obj && !(o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport);
+
+      let bound = obj.getBoundingRect(true, true);
+      let cx = bound.left + bound.width / 2;
+      let cy = bound.top + bound.height / 2;
+
+      const others = c.getObjects().filter(
+        (o) =>
+          o !== obj &&
+          !(o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport
+      );
+      const otherBounds = others.map((o) => o.getBoundingRect(true, true));
 
       const vTargets: number[] = [0, cfg.widthPx / 2, cfg.widthPx];
       const hTargets: number[] = [0, cfg.heightPx / 2, cfg.heightPx];
-      others.forEach((o) => {
-        const b = o.getBoundingRect(true, true);
+      otherBounds.forEach((b) => {
         vTargets.push(b.left, b.left + b.width / 2, b.left + b.width);
         hTargets.push(b.top, b.top + b.height / 2, b.top + b.height);
       });
@@ -1264,7 +1408,6 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       let guideV: number | null = null;
       let guideH: number | null = null;
 
-      // Vertical snap (x)
       for (const t of vTargets) {
         const dLeft = Math.abs(bound.left - t);
         const dCx = Math.abs(cx - t);
@@ -1273,7 +1416,6 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
         if (dCx < bestV) { bestV = dCx; snapDx = t - cx; guideV = t; }
         if (dRight < bestV) { bestV = dRight; snapDx = t - (bound.left + bound.width); guideV = t; }
       }
-      // Horizontal snap (y)
       for (const t of hTargets) {
         const dTop = Math.abs(bound.top - t);
         const dCy = Math.abs(cy - t);
@@ -1286,35 +1428,121 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       if (bestV <= SNAP) {
         obj.set("left", (obj.left || 0) + snapDx);
         obj.setCoords();
-        if (guideV !== null) {
-          const line = new fabric.Line([guideV, 0, guideV, cfg.heightPx], {
-            stroke: "#f43f5e",
-            strokeWidth: 1,
-            selectable: false,
-            evented: false,
-            excludeFromExport: true,
-            opacity: 0.85,
-          });
-          c.add(line);
-          guideLines.push(line);
-        }
       }
       if (bestH <= SNAP) {
         obj.set("top", (obj.top || 0) + snapDy);
         obj.setCoords();
-        if (guideH !== null) {
-          const line = new fabric.Line([0, guideH, cfg.widthPx, guideH], {
-            stroke: "#f43f5e",
-            strokeWidth: 1,
-            selectable: false,
-            evented: false,
-            excludeFromExport: true,
-            opacity: 0.85,
-          });
-          c.add(line);
-          guideLines.push(line);
+      }
+
+      bound = obj.getBoundingRect(true, true);
+      cx = bound.left + bound.width / 2;
+      cy = bound.top + bound.height / 2;
+
+      const mkLine = (x1: number, y1: number, x2: number, y2: number, color: string) => {
+        const line = new fabric.Line([x1, y1, x2, y2], {
+          stroke: color,
+          strokeWidth: 1.5,
+          selectable: false,
+          evented: false,
+          excludeFromExport: true,
+          opacity: 0.95,
+        });
+        c.add(line);
+        guideObjs.push(line as unknown as FabricObject);
+      };
+
+      const mkLabel = (x: number, y: number, text: string) => {
+        const label = new fabric.Text(text, {
+          left: x,
+          top: y,
+          fontSize: Math.max(11, Math.round(cfg.widthPx * 0.02)),
+          fill: "#ffffff",
+          backgroundColor: "#7c3aed",
+          fontFamily: "Inter, system-ui, sans-serif",
+          originX: "center",
+          originY: "center",
+          selectable: false,
+          evented: false,
+          excludeFromExport: true,
+          opacity: 1,
+        });
+        c.add(label);
+        guideObjs.push(label as unknown as FabricObject);
+      };
+
+      if (bestV <= SNAP && guideV !== null) {
+        mkLine(guideV, 0, guideV, cfg.heightPx, "#a855f7");
+      }
+      if (bestH <= SNAP && guideH !== null) {
+        mkLine(0, guideH, cfg.widthPx, guideH, "#a855f7");
+      }
+
+      // Equal-gap distance labels between neighbors
+      let bestLeftGap = Infinity, bestRightGap = Infinity, bestTopGap = Infinity, bestBottomGap = Infinity;
+      let leftRef: { x: number; y: number; gap: number } | null = null;
+      let rightRef: { x: number; y: number; gap: number } | null = null;
+      let topRef: { x: number; y: number; gap: number } | null = null;
+      let bottomRef: { x: number; y: number; gap: number } | null = null;
+
+      for (const b of otherBounds) {
+        const vOverlap =
+          Math.min(bound.top + bound.height, b.top + b.height) - Math.max(bound.top, b.top);
+        if (vOverlap > -8 || Math.abs(cy - (b.top + b.height / 2)) < 48) {
+          const gapL = bound.left - (b.left + b.width);
+          if (gapL >= 0 && gapL < bestLeftGap && gapL <= SPACING_SHOW) {
+            bestLeftGap = gapL;
+            leftRef = { x: b.left + b.width + gapL / 2, y: Math.max(bound.top, b.top) + 10, gap: gapL };
+          }
+          const gapR = b.left - (bound.left + bound.width);
+          if (gapR >= 0 && gapR < bestRightGap && gapR <= SPACING_SHOW) {
+            bestRightGap = gapR;
+            rightRef = { x: bound.left + bound.width + gapR / 2, y: Math.max(bound.top, b.top) + 10, gap: gapR };
+          }
+        }
+        const hOverlap =
+          Math.min(bound.left + bound.width, b.left + b.width) - Math.max(bound.left, b.left);
+        if (hOverlap > -8 || Math.abs(cx - (b.left + b.width / 2)) < 48) {
+          const gapT = bound.top - (b.top + b.height);
+          if (gapT >= 0 && gapT < bestTopGap && gapT <= SPACING_SHOW) {
+            bestTopGap = gapT;
+            topRef = { x: Math.max(bound.left, b.left) + 12, y: b.top + b.height + gapT / 2, gap: gapT };
+          }
+          const gapB = b.top - (bound.top + bound.height);
+          if (gapB >= 0 && gapB < bestBottomGap && gapB <= SPACING_SHOW) {
+            bestBottomGap = gapB;
+            bottomRef = { x: Math.max(bound.left, b.left) + 12, y: bound.top + bound.height + gapB / 2, gap: gapB };
+          }
         }
       }
+
+      const fmt = (px: number) => {
+        const mm = (px / Math.max(1, cfg.widthPx)) * (useEditorStore.getState().canvas.widthMm || 85.6);
+        if (mm >= 0.4) return `${mm.toFixed(1)} mm`;
+        return `${Math.round(px)} px`;
+      };
+
+      if (leftRef && leftRef.gap > 0.5) {
+        mkLine(leftRef.x - leftRef.gap / 2, leftRef.y, leftRef.x + leftRef.gap / 2, leftRef.y, "#c084fc");
+        mkLabel(leftRef.x, leftRef.y - 12, fmt(leftRef.gap));
+      }
+      if (rightRef && rightRef.gap > 0.5) {
+        mkLine(rightRef.x - rightRef.gap / 2, rightRef.y, rightRef.x + rightRef.gap / 2, rightRef.y, "#c084fc");
+        mkLabel(rightRef.x, rightRef.y - 12, fmt(rightRef.gap));
+      }
+      if (topRef && topRef.gap > 0.5) {
+        mkLine(topRef.x, topRef.y - topRef.gap / 2, topRef.x, topRef.y + topRef.gap / 2, "#c084fc");
+        mkLabel(topRef.x + 20, topRef.y, fmt(topRef.gap));
+      }
+      if (bottomRef && bottomRef.gap > 0.5) {
+        mkLine(bottomRef.x, bottomRef.y - bottomRef.gap / 2, bottomRef.x, bottomRef.y + bottomRef.gap / 2, "#c084fc");
+        mkLabel(bottomRef.x + 20, bottomRef.y, fmt(bottomRef.gap));
+      }
+
+      // Also show equal-spacing hint when left and right gaps are nearly equal
+      if (leftRef && rightRef && Math.abs(leftRef.gap - rightRef.gap) <= SNAP) {
+        // already snapped visually via labels
+      }
+
       c.requestRenderAll();
     };
 
@@ -1326,6 +1554,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     c.on("selection:cleared", onSelCleared);
 
     return () => {
+      disposed = true;
       clearGuides();
       c.off("object:moving", onMoving);
       c.off("object:modified", onModified);
