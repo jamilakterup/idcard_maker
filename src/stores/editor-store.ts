@@ -204,9 +204,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   pushSideHistory: (side, json) => {
     const key = side === "front" ? "frontHistory" : "backHistory";
     const hist = get()[key];
+    // Skip consecutive duplicate states (avoids noisy undo steps)
+    if (hist.index >= 0 && hist.stack[hist.index] === json) {
+      set(side === "front" ? { frontJson: json, isDirty: true } : { backJson: json, isDirty: true });
+      return;
+    }
     const stack = hist.stack.slice(0, hist.index + 1);
     stack.push(json);
-    if (stack.length > 60) stack.shift();
+    while (stack.length > 80) stack.shift();
     const index = stack.length - 1;
     set({
       [key]: { stack, index },

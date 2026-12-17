@@ -707,8 +707,8 @@ export default function CreatePage() {
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setZoom(Math.max(25, zoom - 10))}><ZoomOut className="h-3.5 w-3.5" /></Button>
               <span className="w-9 text-center text-[11px] text-muted-foreground">{zoom}%</span>
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setZoom(Math.min(200, zoom + 10))}><ZoomIn className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!canUndo} onClick={() => window.dispatchEvent(new Event("editor:undo"))}><Undo className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8" disabled={!canRedo} onClick={() => window.dispatchEvent(new Event("editor:redo"))}><Redo className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={() => window.dispatchEvent(new Event("editor:undo"))}><Undo className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" title="Redo (Ctrl+Y)" disabled={!canRedo} onClick={() => window.dispatchEvent(new Event("editor:redo"))}><Redo className="h-3.5 w-3.5" /></Button>
 
               <Button
                 variant="outline"

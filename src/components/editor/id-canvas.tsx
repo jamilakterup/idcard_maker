@@ -18,6 +18,10 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const fabricRef = useRef<FabricCanvas | null>(null);
   const isRestoringRef = useRef(false);
+  /** True while user is dragging/scaling/rotating — skip intermediate history */
+  const isTransformingRef = useRef(false);
+  /** Snapshot JSON taken right before a transform starts */
+  const preTransformJsonRef = useRef<string | null>(null);
   const [ready, setReady] = useState(false);
   const [fitScale, setFitScale] = useState(0.4);
   const sideRef = useRef(useEditorStore.getState().side);
@@ -107,6 +111,8 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
   const pushHistory = useCallback(
     (c: FabricCanvas) => {
       if (isRestoringRef.current) return;
+      // Never record mid-drag / mid-scale states — only final positions
+      if (isTransformingRef.current) return;
       const json = serialize(c);
       pushSideHistory(useEditorStore.getState().side, json);
       setDirty(true);
@@ -249,17 +255,98 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       fc.on("selection:created", (e) => syncSelection(e.selected?.[0]));
       fc.on("selection:updated", (e) => syncSelection(e.selected?.[0]));
       fc.on("selection:cleared", () => setSelected(null, null, ""));
-      fc.on("object:modified", () => pushHistory(fc!));
-      fc.on("object:added", (ev: { target?: FabricObject }) => {
+
+      // --- History: one undo step per completed drag/scale/rotate ---
+      // Snapshot on mouse down (before any movement), commit once on modified
+      const beginTransform = (opt?: { target?: FabricObject | null }) => {
         if (isRestoringRef.current) return;
+        if (isTransformingRef.current) return;
+        // Only when interacting with a real object (not empty canvas click)
+        const t = opt?.target;
+        if (t && (t as FabricObject & { excludeFromExport?: boolean }).excludeFromExport) return;
+        isTransformingRef.current = true;
+        try {
+          preTransformJsonRef.current = serialize(fc!);
+        } catch {
+          preTransformJsonRef.current = null;
+        }
+      };
+      const endTransform = () => {
+        if (!isTransformingRef.current) return;
+        isTransformingRef.current = false;
+        const side = useEditorStore.getState().side;
+        const pre = preTransformJsonRef.current;
+        preTransformJsonRef.current = null;
+        // pre should already equal stack top (state before drag). Just push final once.
+        // If somehow pre differs, put it on stack first so undo lands on true pre-drag.
+        if (pre) {
+          const hist = side === "front"
+            ? useEditorStore.getState().frontHistory
+            : useEditorStore.getState().backHistory;
+          if (hist.stack[hist.index] !== pre) {
+            pushSideHistory(side, pre);
+          }
+        }
+        // Allow pushHistory now that transform flag is clear
+        pushHistory(fc!);
+      };
+
+      fc.on("mouse:down", (opt: { target?: FabricObject | null }) => {
+        if (opt?.target) beginTransform(opt);
+      });
+      // Click without drag: clear transform flag so history stays clean
+      fc.on("mouse:up", () => {
+        if (isTransformingRef.current && preTransformJsonRef.current) {
+          // modified may still fire after mouse:up; give it a tick
+          setTimeout(() => {
+            if (isTransformingRef.current) {
+              isTransformingRef.current = false;
+              preTransformJsonRef.current = null;
+            }
+          }, 50);
+        }
+      });
+      // Fallback if modified fires without mouse:down path (programmatic)
+      fc.on("object:moving", () => beginTransform({ target: fc!.getActiveObject() as FabricObject }));
+      fc.on("object:scaling", () => beginTransform({ target: fc!.getActiveObject() as FabricObject }));
+      fc.on("object:rotating", () => beginTransform({ target: fc!.getActiveObject() as FabricObject }));
+      fc.on("object:modified", endTransform);
+
+      fc.on("object:added", (ev: { target?: FabricObject }) => {
+        if (isRestoringRef.current || isTransformingRef.current) return;
         const t = ev?.target as (FabricObject & { excludeFromExport?: boolean }) | undefined;
         if (t?.excludeFromExport) return;
         pushHistory(fc!);
       });
-      fc.on("object:removed", () => { if (!isRestoringRef.current) pushHistory(fc!); });
+      fc.on("object:removed", (ev: { target?: FabricObject }) => {
+        if (isRestoringRef.current || isTransformingRef.current) return;
+        const t = ev?.target as (FabricObject & { excludeFromExport?: boolean }) | undefined;
+        if (t?.excludeFromExport) return;
+        pushHistory(fc!);
+      });
+      // Typing: only commit history when text editing exits (see editing:exited below)
       fc.on("text:changed", (e) => {
         const t = e.target as { text?: string } | undefined;
         if (t?.text !== undefined) useEditorStore.getState().setSelectedText(t.text);
+      });
+      fc.on("text:editing:entered", () => {
+        if (isRestoringRef.current) return;
+        try { preTransformJsonRef.current = serialize(fc!); } catch { preTransformJsonRef.current = null; }
+        isTransformingRef.current = true;
+      });
+      fc.on("text:editing:exited", () => {
+        if (!isTransformingRef.current) return;
+        isTransformingRef.current = false;
+        const side = useEditorStore.getState().side;
+        const pre = preTransformJsonRef.current;
+        preTransformJsonRef.current = null;
+        if (pre) {
+          const hist = side === "front"
+            ? useEditorStore.getState().frontHistory
+            : useEditorStore.getState().backHistory;
+          if (hist.stack[hist.index] !== pre) pushSideHistory(side, pre);
+        }
+        pushHistory(fc!);
       });
     })();
 
@@ -606,9 +693,36 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     };
 
     const del = () => {
-      c.getActiveObjects().forEach((o) => c.remove(o));
+      const objs = c.getActiveObjects();
+      if (!objs.length) return;
+      objs.forEach((o) => c.remove(o));
       c.discardActiveObject();
       c.renderAll();
+      // object:removed will push history
+    };
+
+    const duplicateSelected = async () => {
+      const active = c.getActiveObject();
+      if (!active) return;
+      const { fabric } = await import("fabric");
+      active.clone((cloned: FabricObject) => {
+        cloned.set({
+          left: (cloned.left || 0) + 16,
+          top: (cloned.top || 0) + 16,
+          name: `copy-${Date.now()}`,
+        });
+        if (cloned.type === "activeSelection") {
+          const sel = cloned as import("fabric").fabric.ActiveSelection;
+          sel.canvas = c;
+          sel.forEachObject((o) => c.add(o));
+          sel.setCoords();
+        } else {
+          c.add(cloned);
+        }
+        c.setActiveObject(cloned);
+        c.renderAll();
+        pushHistory(c);
+      });
     };
 
     const applyStyle = (e: Event) => {
@@ -1097,6 +1211,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       ["editor:undo", undo],
       ["editor:redo", redo],
       ["editor:delete", del],
+      ["editor:duplicate", (() => { void duplicateSelected(); }) as EventListener],
       ["editor:preview", preview],
       ["editor:apply-style", applyStyle as EventListener],
       ["editor:export-png", exportPng as EventListener],
@@ -1124,7 +1239,24 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       if (ev.key === "ArrowRight") { ev.preventDefault(); window.dispatchEvent(new CustomEvent("editor:nudge", { detail: { dx: step, dy: 0 } })); }
       if (ev.key === "ArrowUp") { ev.preventDefault(); window.dispatchEvent(new CustomEvent("editor:nudge", { detail: { dx: 0, dy: -step } })); }
       if (ev.key === "ArrowDown") { ev.preventDefault(); window.dispatchEvent(new CustomEvent("editor:nudge", { detail: { dx: 0, dy: step } })); }
-      if ((ev.metaKey || ev.ctrlKey) && ev.key === "z") { ev.preventDefault(); ev.shiftKey ? redo() : undo(); }
+      // Don't steal keys when typing in inputs/textarea
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (ev.target as HTMLElement | null)?.isContentEditable) return;
+      if ((ev.metaKey || ev.ctrlKey) && (ev.key === "z" || ev.key === "Z")) {
+        ev.preventDefault();
+        ev.shiftKey ? redo() : undo();
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && (ev.key === "y" || ev.key === "Y")) {
+        ev.preventDefault();
+        redo();
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && (ev.key === "d" || ev.key === "D")) {
+        ev.preventDefault();
+        void duplicateSelected();
+        return;
+      }
       if (ev.key === "Delete" || ev.key === "Backspace") { ev.preventDefault(); del(); }
     };
     window.addEventListener("keydown", onKey);
