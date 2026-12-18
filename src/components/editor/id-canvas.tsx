@@ -1237,6 +1237,40 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       const active = c.getActiveObject();
       if (!active) return;
 
+      const isText = (o: FabricObject) => o.type === "i-text" || o.type === "text";
+
+      /**
+       * For text: lock originX/originY so when dynamic text length changes
+       * (bulk cards), the visual anchor stays at the aligned edge/center.
+       * Adjust left/top so the visual position does not jump after origin change.
+       */
+      const lockTextOrigin = (
+        obj: FabricObject,
+        ox?: "left" | "center" | "right",
+        oy?: "top" | "center" | "bottom"
+      ) => {
+        if (!isText(obj)) return;
+        const b = obj.getBoundingRect(true, true);
+        const visLeft = b.left;
+        const visTop = b.top;
+        const visW = b.width;
+        const visH = b.height;
+        const patch: Record<string, string | number> = {};
+        if (ox) {
+          patch.originX = ox;
+          if (ox === "center") patch.left = visLeft + visW / 2;
+          else if (ox === "right") patch.left = visLeft + visW;
+          else patch.left = visLeft;
+        }
+        if (oy) {
+          patch.originY = oy;
+          if (oy === "center") patch.top = visTop + visH / 2;
+          else if (oy === "bottom") patch.top = visTop + visH;
+          else patch.top = visTop;
+        }
+        obj.set(patch as never);
+      };
+
       // Multi-select: align objects relative to each other (same top / same center…)
       if (active.type === "activeSelection") {
         const sel = active as import("fabric").fabric.ActiveSelection;
@@ -1265,6 +1299,14 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
             obj.set("left", (obj.left || 0) + (midX - (b.left + b.width / 2)));
             obj.set("top", (obj.top || 0) + (midY - (b.top + b.height / 2)));
           }
+          // After position align, lock text origin so bulk dynamic text stays aligned
+          if (where === "left") lockTextOrigin(obj, "left", undefined);
+          if (where === "right") lockTextOrigin(obj, "right", undefined);
+          if (where === "top") lockTextOrigin(obj, undefined, "top");
+          if (where === "bottom") lockTextOrigin(obj, undefined, "bottom");
+          if (where === "hcenter") lockTextOrigin(obj, "center", undefined);
+          if (where === "vcenter") lockTextOrigin(obj, undefined, "center");
+          if (where === "center") lockTextOrigin(obj, "center", "center");
           obj.setCoords();
         });
         sel.setCoords();
@@ -1286,6 +1328,14 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
         obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
         obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
       }
+      // Lock text origin so when dynamic/bulk text length changes, it stays centered (or left/right)
+      if (where === "left") lockTextOrigin(obj, "left", undefined);
+      if (where === "right") lockTextOrigin(obj, "right", undefined);
+      if (where === "top") lockTextOrigin(obj, undefined, "top");
+      if (where === "bottom") lockTextOrigin(obj, undefined, "bottom");
+      if (where === "hcenter") lockTextOrigin(obj, "center", undefined);
+      if (where === "vcenter") lockTextOrigin(obj, undefined, "center");
+      if (where === "center") lockTextOrigin(obj, "center", "center");
       obj.setCoords();
       c.renderAll();
       pushHistory(c);
