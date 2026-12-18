@@ -86,6 +86,8 @@ export default function CreatePage() {
   const [propsOpen, setPropsOpen] = useState(true);
   /** Background image locked (default true) — drives top toolbar icon */
   const [bgLocked, setBgLocked] = useState(true);
+  const [canGroup, setCanGroup] = useState(false);
+  const [canUngroup, setCanUngroup] = useState(false);
 
   const {
     side, tool, zoom, selectedId, selectedType, selectedText,
@@ -124,6 +126,17 @@ export default function CreatePage() {
     };
     window.addEventListener("editor:bg-lock-changed", onLock);
     return () => window.removeEventListener("editor:bg-lock-changed", onLock);
+  }, []);
+
+  // Group / Ungroup toolbar button enable state
+  useEffect(() => {
+    const onSel = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      setCanGroup(!!d.canGroup);
+      setCanUngroup(!!d.canUngroup);
+    };
+    window.addEventListener("editor:selection-meta", onSel);
+    return () => window.removeEventListener("editor:selection-meta", onSel);
   }, []);
 
   // Single reliable load path for Edit/Use — set JSON before mounting canvas
@@ -729,6 +742,26 @@ export default function CreatePage() {
                 onClick={() => window.dispatchEvent(new Event("editor:toggle-bg-lock"))}
               >
                 {bgLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                title="Group selected (Ctrl+G)"
+                disabled={!canGroup}
+                onClick={() => window.dispatchEvent(new Event("editor:group"))}
+              >
+                Group
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                title="Ungroup (Ctrl+Shift+G)"
+                disabled={!canUngroup}
+                onClick={() => window.dispatchEvent(new Event("editor:ungroup"))}
+              >
+                Ungroup
               </Button>
 
               <Button

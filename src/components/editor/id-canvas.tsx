@@ -319,17 +319,42 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         }
       };
 
+      const emitSelectionMeta = () => {
+        const active = fc!.getActiveObject();
+        const objs = fc!.getActiveObjects().filter((o) => {
+          const fo = o as FabricObject & { name?: string; data?: { isBackground?: boolean } };
+          return fo.name !== "bg-image" && !fo.data?.isBackground;
+        });
+        const canGroup =
+          (active?.type === "activeSelection" && objs.length >= 2) || objs.length >= 2;
+        const canUngroup =
+          active?.type === "group" &&
+          !((active as FabricObject & { name?: string }).name || "").startsWith("arrow-");
+        window.dispatchEvent(
+          new CustomEvent("editor:selection-meta", {
+            detail: { canGroup, canUngroup, count: objs.length },
+          })
+        );
+      };
+
       fc.on("selection:created", (e) => {
         selectionSnapRef.current = fc!.getActiveObjects().slice();
         syncSelection(e.selected?.[0]);
+        emitSelectionMeta();
       });
       fc.on("selection:updated", (e) => {
         selectionSnapRef.current = fc!.getActiveObjects().slice();
         syncSelection(e.selected?.[0]);
+        emitSelectionMeta();
       });
       fc.on("selection:cleared", () => {
         selectionSnapRef.current = [];
         setSelected(null, null, "");
+        window.dispatchEvent(
+          new CustomEvent("editor:selection-meta", {
+            detail: { canGroup: false, canUngroup: false, count: 0 },
+          })
+        );
       });
 
       // --- History: one undo step per completed drag/scale/rotate ---
@@ -1347,45 +1372,161 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     };
 
     const groupSelected = async () => {
-      const active = c.getActiveObject();
-      let objs: FabricObject[] = [];
-      if (active && active.type === "activeSelection") {
-        objs = (active as import("fabric").fabric.ActiveSelection)
-          .getObjects()
-          .filter((o) => !isBgObject(o));
-      } else {
-        objs = c.getActiveObjects().filter((o) => !isBgObject(o));
-      }
-      if (objs.length < 2) return;
-      const { fabric } = await import("fabric");
-      // Ensure we have a proper ActiveSelection of only groupable objects
-      c.discardActiveObject();
-      const sel = new fabric.ActiveSelection(objs, { canvas: c });
-      c.setActiveObject(sel);
-      c.requestRenderAll();
-      const group = sel.toGroup();
-      if (group) {
-        group.set({ name: `group-${Date.now()}` });
-        // Groups must remain selectable/evented for move
-        group.set({ selectable: true, evented: true });
+      try {
+        const active = c.getActiveObject();
+        let objs: FabricObject[] = [];
+        if (active && active.type === "activeSelection") {
+          objs = (active as import("fabric").fabric.ActiveSelection)
+            .getObjects()
+            .filter((o) => !isBgObject(o));
+        } else {
+          objs = c.getActiveObjects().filter((o) => !isBgObject(o));
+        }
+        if (objs.length < 2 && selectionSnapRef.current.length >= 2) {
+          objs = selectionSnapRef.current.filter((o) => !isBgObject(o));
+        }
+        // Only objects still present on the canvas
+        objs = objs.filter((o) => c.getObjects().includes(o));
+        if (objs.length < 2) {
+          console.warn("[editor] group: need at least 2 objects");
+          return;
+        }
+
+        const { fabric } = await import("fabric");
+
+        // Manual group: remove individuals, create Group, re-add
+        // This is more reliable than ActiveSelection.toGroup() across fabric builds
+        c.discardActiveObject();
+
+        // Capture absolute positions before removing
+        const items = objs.map((o) => {
+          o.setCoords();
+          return o;
+        });
+
+        items.forEach((o) => c.remove(o));
+
+        const group = new fabric.Group(items, {
+          name: `group-${Date.now()}`,
+          subTargetCheck: false,
+        });
+        group.set({
+          selectable: true,
+          evented: true,
+          hasControls: true,
+          hasBorders: true,
+          lockUniScaling: false,
+        });
+        c.add(group);
         c.setActiveObject(group);
+        group.setCoords();
         c.requestRenderAll();
+
+        selectionSnapRef.current = [group];
         pushHistory(c);
+        useEditorStore.getState().setSelected(group.name || "group", "group", "", {
+          fieldTitle: "",
+          isDynamic: false,
+          defaultText: "",
+          isQr: false,
+          isBackground: false,
+        });
+        window.dispatchEvent(
+          new CustomEvent("editor:selection-meta", {
+            detail: { canGroup: false, canUngroup: true, count: 1 },
+          })
+        );
+      } catch (err) {
+        console.error("[editor] group failed", err);
       }
     };
 
-    const ungroupSelected = () => {
-      const active = c.getActiveObject();
-      if (!active || active.type !== "group") return;
-      // Skip special arrow groups that are treated as single shapes
-      const g = active as import("fabric").fabric.Group & { name?: string };
-      if (g.name && g.name.startsWith("arrow-")) return;
-      const selection = g.toActiveSelection();
-      if (selection) {
-        c.setActiveObject(selection);
+    const ungroupSelected = async () => {
+      try {
+        const active = c.getActiveObject();
+        if (!active || active.type !== "group") {
+          console.warn("[editor] ungroup: no group selected");
+          return;
+        }
+        const g = active as import("fabric").fabric.Group & {
+          name?: string;
+          getObjects: () => FabricObject[];
+          toActiveSelection?: () => import("fabric").fabric.ActiveSelection;
+          destroy?: () => void;
+        };
+        if (g.name && g.name.startsWith("arrow-")) return;
+
+        // Prefer Fabric's toActiveSelection when available
+        if (typeof g.toActiveSelection === "function") {
+          const selection = g.toActiveSelection();
+          if (selection) {
+            c.setActiveObject(selection);
+            selectionSnapRef.current = selection.getObjects().slice();
+            c.requestRenderAll();
+            pushHistory(c);
+            const n = selectionSnapRef.current.length;
+            window.dispatchEvent(
+              new CustomEvent("editor:selection-meta", {
+                detail: { canGroup: n >= 2, canUngroup: false, count: n },
+              })
+            );
+            return;
+          }
+        }
+
+        // Manual ungroup fallback
+        const { fabric } = await import("fabric");
+        const children = g.getObjects().slice();
+        // Get absolute positions of children while still in group
+        const restored: FabricObject[] = [];
+        children.forEach((child) => {
+          const matrix = child.calcTransformMatrix();
+          const options = fabric.util.qrDecompose(matrix);
+          const clone = child; // already the object
+          g.removeWithUpdate?.(child);
+          clone.set({
+            left: options.translateX,
+            top: options.translateY,
+            angle: options.angle,
+            scaleX: options.scaleX,
+            scaleY: options.scaleY,
+            skewX: options.skewX,
+            skewY: options.skewY,
+            flipX: false,
+            flipY: false,
+            originX: "center",
+            originY: "center",
+          });
+          clone.setCoords();
+          restored.push(clone);
+        });
+        c.remove(g);
+        restored.forEach((o) => {
+          o.set({ selectable: true, evented: true });
+          c.add(o);
+        });
+        if (restored.length >= 2) {
+          const sel = new fabric.ActiveSelection(restored, { canvas: c });
+          c.setActiveObject(sel);
+          selectionSnapRef.current = restored.slice();
+        } else if (restored[0]) {
+          c.setActiveObject(restored[0]);
+          selectionSnapRef.current = restored.slice();
+        }
+        c.requestRenderAll();
+        pushHistory(c);
+        window.dispatchEvent(
+          new CustomEvent("editor:selection-meta", {
+            detail: {
+              canGroup: restored.length >= 2,
+              canUngroup: false,
+              count: restored.length,
+            },
+          })
+        );
+      } catch (err) {
+        console.error("[editor] ungroup failed", err);
       }
-      c.requestRenderAll();
-      pushHistory(c);
     };
 
     const distributeObjects = (e: Event) => {
@@ -1484,7 +1625,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       ["editor:select-bg", selectBg as EventListener],
       ["editor:toggle-bg-lock", toggleBgLock as EventListener],
       ["editor:group", (() => { void groupSelected(); }) as EventListener],
-      ["editor:ungroup", ungroupSelected as EventListener],
+      ["editor:ungroup", (() => { void ungroupSelected(); }) as EventListener],
     ];
     list.forEach(([n, h]) => window.addEventListener(n, h));
 
@@ -1515,7 +1656,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       }
       if ((ev.metaKey || ev.ctrlKey) && (ev.key === "g" || ev.key === "G")) {
         ev.preventDefault();
-        if (ev.shiftKey) ungroupSelected();
+        if (ev.shiftKey) void ungroupSelected();
         else void groupSelected();
         return;
       }
