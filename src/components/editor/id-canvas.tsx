@@ -219,15 +219,17 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
           fontFamily?: string; fontSize?: number;
           fontWeight?: string | number; fontStyle?: string;
           fill?: string; textAlign?: string; underline?: boolean; opacity?: number;
-          data?: { fieldTitle?: string; isDynamic?: boolean; defaultText?: string; isQr?: boolean; qrContent?: string };
+          data?: { fieldTitle?: string; isDynamic?: boolean; defaultText?: string; isQr?: boolean; qrContent?: string; isBackground?: boolean };
         };
         const textVal = typeof o.text === "string" ? o.text : "";
+        const isBg = !!(o.data?.isBackground || o.name === "bg-image");
         setSelected(o.name || "obj", o.type || null, textVal, {
           fieldTitle: o.data?.fieldTitle || "",
-          isDynamic: o.data?.isDynamic !== false,
+          isDynamic: isBg ? false : o.data?.isDynamic !== false,
           defaultText: o.data?.defaultText || textVal,
           isQr: !!o.data?.isQr,
           qrContent: o.data?.qrContent || "",
+          isBackground: isBg,
         });
         // Notify UI when a QR is selected so QR Content field can show its value
         if (o.data?.isQr && o.data.qrContent) {
@@ -568,7 +570,12 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
             photoFit: "contain",
           },
         });
-        c.add(img); c.setActiveObject(img); c.renderAll();
+        c.add(img); c.setActiveObject(img);
+        // Keep full-card background behind everything
+        c.getObjects()
+          .filter((o) => (o as FabricObject & { name?: string }).name === "bg-image")
+          .forEach((o) => c.sendToBack(o));
+        c.renderAll();
         // Sync selection meta so Properties panel shows field title controls
         useEditorStore.getState().setSelected(
           img.name || "img",
@@ -578,6 +585,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
             fieldTitle: detail.fieldTitle || "",
             isDynamic: detail.isDynamic === true,
             defaultText: "",
+            isBackground: false,
           }
         );
       }, { crossOrigin: "anonymous" });
@@ -624,7 +632,12 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
           selectable: true,
           evented: true,
           name: "bg-image",
-          data: { isBackground: true },
+          data: {
+            isBackground: true,
+            isDynamic: false,
+            isPhoto: false,
+            fieldTitle: "",
+          },
         });
         c.add(img);
         c.sendToBack(img);
@@ -787,6 +800,11 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
           });
         }
       } else if (obj.type === "image") {
+        // Never turn a full-card background into a per-card photo field
+        const isBg =
+          !!(obj.data as { isBackground?: boolean } | undefined)?.isBackground ||
+          (obj as { name?: string }).name === "bg-image";
+        if (isBg) return;
         // Allow fieldTitle / isDynamic on images (photo vs signature/logo)
         // Also store photoFit: free images use contain; shape-clipped use cover
         if (style.fieldTitle !== undefined || style.isDynamic !== undefined || style.photoFit !== undefined) {

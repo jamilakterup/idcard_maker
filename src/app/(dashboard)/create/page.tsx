@@ -505,7 +505,8 @@ export default function CreatePage() {
   const isText = selectedType === "i-text" || selectedType === "text";
   const isImage = selectedType === "image";
   const isQrObj = isImage && !!selectedMeta.isQr;
-  const isPhotoImg = isImage && !selectedMeta.isQr;
+  const isBackgroundImg = isImage && !!selectedMeta.isBackground;
+  const isPhotoImg = isImage && !selectedMeta.isQr && !selectedMeta.isBackground;
   const isShape =
     selectedType === "rect" ||
     selectedType === "circle" ||
@@ -878,7 +879,7 @@ export default function CreatePage() {
               </div>
             )}
 
-            {/* Image — simple modes (not QR) */}
+            {/* Image — simple modes (not QR, not background) */}
             {isPhotoImg && (
               <div className="space-y-3 border-t border-border pt-3">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Image</p>
@@ -945,11 +946,6 @@ export default function CreatePage() {
                         if (fieldTitle.trim()) addDynamicField(fieldTitle.trim());
                       }}
                     />
-                    <p className="text-[10px] text-muted-foreground leading-snug pt-0.5">
-                      Bulk: upload photos named like <code className="text-foreground">ID.jpg</code> or{" "}
-                      <code className="text-foreground">Name.png</code> matching this CSV column value.
-                      Or put image URL in that CSV column. Full photo is scaled to fit the box (no crop).
-                    </p>
                   </div>
                 )}
                 <div className="space-y-1">
@@ -1213,22 +1209,6 @@ export default function CreatePage() {
               </div>
               <p className="text-[10px] text-muted-foreground">
                 Link/text, or dynamic: name: , roll: , address: — bulk fills values from CSV columns.
-              </p>
-            </div>
-
-            <div className="space-y-1 border-t border-border pt-2">
-              <p className="text-xs font-medium text-muted-foreground">Background</p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 text-[11px] w-full"
-                onClick={() => window.dispatchEvent(new Event("editor:clear-bg"))}
-              >
-                Clear background (PDF / image)
-              </Button>
-              <p className="text-[10px] text-muted-foreground">
-                BG image/PDF is selectable — select it and press Delete, or use Clear.
               </p>
             </div>
 

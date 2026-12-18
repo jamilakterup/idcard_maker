@@ -57,7 +57,10 @@ export default function BulkPage() {
 
   const uniqueTitles = useMemo(() => {
     const s = new Set<string>();
-    designFields.filter((f) => f.isDynamic).forEach((f) => s.add(f.fieldTitle));
+    // Exclude QR — content is filled from the QR template (dynamic), not a CSV column
+    designFields
+      .filter((f) => f.isDynamic && f.type !== "qr")
+      .forEach((f) => s.add(f.fieldTitle));
     return Array.from(s);
   }, [designFields]);
 
@@ -65,7 +68,9 @@ export default function BulkPage() {
     () =>
       Array.from(
         new Set(
-          designFields.filter((f) => f.side === "front" && f.isDynamic).map((f) => f.fieldTitle)
+          designFields
+            .filter((f) => f.side === "front" && f.isDynamic && f.type !== "qr")
+            .map((f) => f.fieldTitle)
         )
       ),
     [designFields]
@@ -74,7 +79,9 @@ export default function BulkPage() {
     () =>
       Array.from(
         new Set(
-          designFields.filter((f) => f.side === "back" && f.isDynamic).map((f) => f.fieldTitle)
+          designFields
+            .filter((f) => f.side === "back" && f.isDynamic && f.type !== "qr")
+            .map((f) => f.fieldTitle)
         )
       ),
     [designFields]
@@ -319,9 +326,11 @@ export default function BulkPage() {
 
     const objects = canvas.getObjects() as Array<{
       type?: string;
+      name?: string;
       data?: {
         fieldTitle?: string;
         isPhoto?: boolean;
+        isBackground?: boolean;
         photoOffsetX?: number;
         photoOffsetY?: number;
         photoFit?: string;
@@ -371,6 +380,8 @@ export default function BulkPage() {
     };
 
     for (const obj of objects) {
+      // Never treat full-card background as a per-card photo
+      if (obj.data?.isBackground || obj.name === "bg-image") continue;
       const ft = (obj.data?.fieldTitle || "").toLowerCase().trim();
       const isPhotoPlaceholder =
         obj.data?.isPhoto === true ||

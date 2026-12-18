@@ -47,9 +47,19 @@ export function extractFieldsFromDesign(
   for (const raw of objects) {
     const o = raw as {
       type?: string;
+      name?: string;
       text?: string;
-      data?: { fieldTitle?: string; isDynamic?: boolean; defaultText?: string; isQr?: boolean; isPhoto?: boolean };
+      data?: {
+        fieldTitle?: string;
+        isDynamic?: boolean;
+        defaultText?: string;
+        isQr?: boolean;
+        isPhoto?: boolean;
+        isBackground?: boolean;
+      };
     };
+    // Background image is never a CSV / photo field
+    if (o.data?.isBackground || o.name === "bg-image") continue;
     const ft = o.data?.fieldTitle?.trim();
     if (!ft) continue;
     const isDynamic = o.data?.isDynamic !== false;

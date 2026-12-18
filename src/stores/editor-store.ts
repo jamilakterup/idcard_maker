@@ -44,6 +44,7 @@ export interface SelectedMeta {
   defaultText: string;
   isQr?: boolean;
   qrContent?: string;
+  isBackground?: boolean;
 }
 
 interface SideHistory {
@@ -124,8 +125,11 @@ function extractFieldTitles(json: string | null): string[] {
     const objs = data.objects || [];
     const titles: string[] = [];
     for (const o of objs) {
-      const ft = o?.data?.fieldTitle;
-      if (typeof ft === "string" && ft.trim() && o?.data?.isDynamic !== false) {
+      const d = o?.data;
+      // Skip QR (content is template-driven) and background images — not CSV columns
+      if (d?.isQr || d?.isBackground || o?.name === "bg-image") continue;
+      const ft = d?.fieldTitle;
+      if (typeof ft === "string" && ft.trim() && d?.isDynamic !== false) {
         titles.push(ft.trim());
       }
     }
