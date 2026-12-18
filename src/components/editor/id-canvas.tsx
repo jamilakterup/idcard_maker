@@ -24,6 +24,14 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
   const preTransformJsonRef = useRef<string | null>(null);
   const [ready, setReady] = useState(false);
   const [fitScale, setFitScale] = useState(0.4);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    canGroup: boolean;
+    canUngroup: boolean;
+  } | null>(null);
+  /** Snapshot of multi-selection before right-click can collapse it */
+  const selectionSnapRef = useRef<FabricObject[]>([]);
   const sideRef = useRef(useEditorStore.getState().side);
 
   const {
@@ -205,6 +213,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         selection: true,
         preserveObjectStacking: true,
         stopContextMenu: true,
+        fireRightClick: true,
         // Keep 1 CSS pixel = 1 design pixel so export size matches editor layout
         enableRetinaScaling: false,
       });
@@ -310,9 +319,18 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         }
       };
 
-      fc.on("selection:created", (e) => syncSelection(e.selected?.[0]));
-      fc.on("selection:updated", (e) => syncSelection(e.selected?.[0]));
-      fc.on("selection:cleared", () => setSelected(null, null, ""));
+      fc.on("selection:created", (e) => {
+        selectionSnapRef.current = fc!.getActiveObjects().slice();
+        syncSelection(e.selected?.[0]);
+      });
+      fc.on("selection:updated", (e) => {
+        selectionSnapRef.current = fc!.getActiveObjects().slice();
+        syncSelection(e.selected?.[0]);
+      });
+      fc.on("selection:cleared", () => {
+        selectionSnapRef.current = [];
+        setSelected(null, null, "");
+      });
 
       // --- History: one undo step per completed drag/scale/rotate ---
       // Snapshot on mouse down (before any movement), commit once on modified
@@ -702,6 +720,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
         c.discardActiveObject();
         c.renderAll();
         pushHistory(c);
+        window.dispatchEvent(new CustomEvent("editor:bg-lock-changed", { detail: { locked: true } }));
       }, { crossOrigin: "anonymous" });
     };
 
@@ -1319,6 +1338,54 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       }
       c.renderAll();
       pushHistory(c);
+      window.dispatchEvent(new CustomEvent("editor:bg-lock-changed", { detail: { locked: nextLocked } }));
+    };
+
+    const isBgObject = (o: FabricObject) => {
+      const fo = o as FabricObject & { name?: string; data?: { isBackground?: boolean } };
+      return fo.name === "bg-image" || !!fo.data?.isBackground;
+    };
+
+    const groupSelected = async () => {
+      const active = c.getActiveObject();
+      let objs: FabricObject[] = [];
+      if (active && active.type === "activeSelection") {
+        objs = (active as import("fabric").fabric.ActiveSelection)
+          .getObjects()
+          .filter((o) => !isBgObject(o));
+      } else {
+        objs = c.getActiveObjects().filter((o) => !isBgObject(o));
+      }
+      if (objs.length < 2) return;
+      const { fabric } = await import("fabric");
+      // Ensure we have a proper ActiveSelection of only groupable objects
+      c.discardActiveObject();
+      const sel = new fabric.ActiveSelection(objs, { canvas: c });
+      c.setActiveObject(sel);
+      c.requestRenderAll();
+      const group = sel.toGroup();
+      if (group) {
+        group.set({ name: `group-${Date.now()}` });
+        // Groups must remain selectable/evented for move
+        group.set({ selectable: true, evented: true });
+        c.setActiveObject(group);
+        c.requestRenderAll();
+        pushHistory(c);
+      }
+    };
+
+    const ungroupSelected = () => {
+      const active = c.getActiveObject();
+      if (!active || active.type !== "group") return;
+      // Skip special arrow groups that are treated as single shapes
+      const g = active as import("fabric").fabric.Group & { name?: string };
+      if (g.name && g.name.startsWith("arrow-")) return;
+      const selection = g.toActiveSelection();
+      if (selection) {
+        c.setActiveObject(selection);
+      }
+      c.requestRenderAll();
+      pushHistory(c);
     };
 
     const distributeObjects = (e: Event) => {
@@ -1416,6 +1483,8 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       ["editor:distribute", distributeObjects as EventListener],
       ["editor:select-bg", selectBg as EventListener],
       ["editor:toggle-bg-lock", toggleBgLock as EventListener],
+      ["editor:group", (() => { void groupSelected(); }) as EventListener],
+      ["editor:ungroup", ungroupSelected as EventListener],
     ];
     list.forEach(([n, h]) => window.addEventListener(n, h));
 
@@ -1442,6 +1511,12 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       if ((ev.metaKey || ev.ctrlKey) && (ev.key === "d" || ev.key === "D")) {
         ev.preventDefault();
         void duplicateSelected();
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && (ev.key === "g" || ev.key === "G")) {
+        ev.preventDefault();
+        if (ev.shiftKey) ungroupSelected();
+        else void groupSelected();
         return;
       }
       if (ev.key === "Delete" || ev.key === "Backspace") { ev.preventDefault(); del(); }
@@ -1471,11 +1546,20 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     c.defaultCursor = isPlacingMode ? "crosshair" : "default";
     c.hoverCursor = isPlacingMode ? "crosshair" : "move";
     c.getObjects().forEach((o) => {
-      const skip = (o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport;
-      if (!skip) {
-        o.selectable = !isPlacingMode;
-        o.evented = !isPlacingMode;
+      const fo = o as FabricObject & {
+        excludeFromExport?: boolean;
+        name?: string;
+        data?: { isBackground?: boolean; isBgLocked?: boolean };
+      };
+      if (fo.excludeFromExport) return;
+      // Never override locked full-card background — otherwise marquee text select breaks
+      if (fo.name === "bg-image" || fo.data?.isBackground) {
+        const locked = fo.data?.isBgLocked !== false;
+        applyBgLockState(fo, locked);
+        return;
       }
+      o.selectable = !isPlacingMode;
+      o.evented = !isPlacingMode;
     });
 
     let drawing = false;
@@ -1658,10 +1742,19 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       c.defaultCursor = "default";
       c.hoverCursor = "move";
       c.getObjects().forEach((o) => {
-        if (!(o as FabricObject & { excludeFromExport?: boolean }).excludeFromExport) {
-          o.selectable = true;
-          o.evented = true;
+        const fo = o as FabricObject & {
+          excludeFromExport?: boolean;
+          name?: string;
+          data?: { isBackground?: boolean; isBgLocked?: boolean };
+        };
+        if (fo.excludeFromExport) return;
+        if (fo.name === "bg-image" || fo.data?.isBackground) {
+          const locked = fo.data?.isBgLocked !== false;
+          applyBgLockState(fo, locked);
+          return;
         }
+        o.selectable = true;
+        o.evented = true;
       });
     };
   }, [ready, tool, pushHistory, setTool]);
@@ -1881,6 +1974,106 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
     };
   }, [ready, cfg.widthPx, cfg.heightPx]);
 
+  // Right-click context menu: Group / Ungroup
+  useEffect(() => {
+    const c = fabricRef.current;
+    if (!c || !ready) return;
+
+    const isBg = (o: FabricObject) => {
+      const fo = o as FabricObject & { name?: string; data?: { isBackground?: boolean } };
+      return fo.name === "bg-image" || !!fo.data?.isBackground;
+    };
+
+    const openMenu = (clientX: number, clientY: number) => {
+      const active = c.getActiveObject();
+      let activeObjs = c.getActiveObjects().filter((o) => !isBg(o));
+      // Right-click can collapse multi-select — fall back to last snapshot
+      if (activeObjs.length < 2 && selectionSnapRef.current.length >= 2) {
+        activeObjs = selectionSnapRef.current.filter((o) => !isBg(o));
+        // Restore multi-selection so Group acts on the right objects
+        if (activeObjs.length >= 2) {
+          void import("fabric").then(({ fabric }) => {
+            const sel = new fabric.ActiveSelection(activeObjs, { canvas: c });
+            c.setActiveObject(sel);
+            c.requestRenderAll();
+          });
+        }
+      }
+      let canGroup = false;
+      let canUngroup = false;
+      if (active?.type === "activeSelection" || activeObjs.length >= 2) {
+        canGroup = activeObjs.length >= 2;
+      }
+      if (active?.type === "group") {
+        const g = active as import("fabric").fabric.Group & { name?: string };
+        canUngroup = !(g.name && g.name.startsWith("arrow-"));
+      }
+      if (!canGroup && !canUngroup) {
+        setCtxMenu(null);
+        return;
+      }
+      const container = containerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      setCtxMenu({
+        x: Math.min(clientX - rect.left, rect.width - 160),
+        y: Math.min(clientY - rect.top, rect.height - 80),
+        canGroup,
+        canUngroup,
+      });
+    };
+
+    // Prefer native contextmenu on the upper canvas (more reliable than fabric button codes)
+    const el =
+      (c as unknown as { upperCanvasEl?: HTMLCanvasElement }).upperCanvasEl ||
+      canvasElRef.current;
+    if (!el) return;
+
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openMenu(ev.clientX, ev.clientY);
+    };
+
+    // Also handle fabric mouse:down right-click (button 3 in fabric)
+    const onMouseDown = (opt: { e?: Event; button?: number }) => {
+      const native = opt.e as MouseEvent | undefined;
+      const isRight =
+        opt.button === 3 ||
+        (native && (native.button === 2 || native.which === 3));
+      if (!isRight) {
+        // left click closes menu (deferred so menu button clicks still work)
+        return;
+      }
+      if (native) {
+        native.preventDefault();
+        openMenu(native.clientX, native.clientY);
+      }
+    };
+
+    let closeTimer: ReturnType<typeof setTimeout> | null = null;
+    const close = () => setCtxMenu(null);
+    const onWindowPointer = (ev: MouseEvent) => {
+      // Ignore the right-click that opened the menu
+      if (ev.button === 2) return;
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(close, 0);
+    };
+
+    el.addEventListener("contextmenu", onContextMenu);
+    c.on("mouse:down", onMouseDown);
+    window.addEventListener("pointerdown", onWindowPointer, true);
+    window.addEventListener("scroll", close, true);
+
+    return () => {
+      el.removeEventListener("contextmenu", onContextMenu);
+      c.off("mouse:down", onMouseDown);
+      window.removeEventListener("pointerdown", onWindowPointer, true);
+      window.removeEventListener("scroll", close, true);
+      if (closeTimer) clearTimeout(closeTimer);
+    };
+  }, [ready]);
+
   const scale = fitScale * (zoom / 100);
   const dw = cfg.widthPx * scale;
   const dh = cfg.heightPx * scale;
@@ -1897,8 +2090,9 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
   return (
     <div
       ref={containerRef}
-      className="flex h-full w-full items-center justify-center overflow-hidden bg-muted/20 p-3"
+      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-muted/20 p-3"
       style={{ cursor: isPlacing ? "crosshair" : undefined }}
+      onContextMenu={(e) => e.preventDefault()}
     >
       <div
         className="relative shrink-0 bg-white shadow-2xl"
@@ -1908,6 +2102,46 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
           <canvas ref={canvasElRef} />
         </div>
       </div>
+      {ctxMenu && (
+        <div
+          className="absolute z-50 min-w-[160px] rounded-md border border-border bg-card py-1 shadow-lg"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {ctxMenu.canGroup && (
+            <button
+              type="button"
+              className="flex w-full items-center px-3 py-1.5 text-left text-xs hover:bg-muted"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                window.dispatchEvent(new Event("editor:group"));
+                setCtxMenu(null);
+              }}
+            >
+              Group
+              <span className="ml-auto pl-4 text-[10px] text-muted-foreground">Ctrl+G</span>
+            </button>
+          )}
+          {ctxMenu.canUngroup && (
+            <button
+              type="button"
+              className="flex w-full items-center px-3 py-1.5 text-left text-xs hover:bg-muted"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                window.dispatchEvent(new Event("editor:ungroup"));
+                setCtxMenu(null);
+              }}
+            >
+              Ungroup
+              <span className="ml-auto pl-4 text-[10px] text-muted-foreground">Ctrl+Shift+G</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

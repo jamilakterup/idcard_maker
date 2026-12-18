@@ -13,7 +13,7 @@ import {
   ZoomIn, ZoomOut, Save, Eye, Undo, Redo, Trash2, MousePointer2,
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
   FileUp, Download, Table, Layers, CircleDot, SquareIcon,
-  ChevronDown, Triangle, Star, MoveRight,
+  ChevronDown, Triangle, Star, MoveRight, Lock, Unlock,
 } from "lucide-react";
 import { toast } from "sonner";
 import dynamic from "next/dynamic";
@@ -84,6 +84,8 @@ export default function CreatePage() {
   const [showBulk, setShowBulk] = useState(false);
   const [newField, setNewField] = useState("");
   const [propsOpen, setPropsOpen] = useState(true);
+  /** Background image locked (default true) — drives top toolbar icon */
+  const [bgLocked, setBgLocked] = useState(true);
 
   const {
     side, tool, zoom, selectedId, selectedType, selectedText,
@@ -112,6 +114,16 @@ export default function CreatePage() {
     };
     window.addEventListener("editor:qr-selected", onQrSelected);
     return () => window.removeEventListener("editor:qr-selected", onQrSelected);
+  }, []);
+
+  // Keep top lock icon in sync with canvas bg lock state
+  useEffect(() => {
+    const onLock = (e: Event) => {
+      const locked = (e as CustomEvent).detail?.locked;
+      if (typeof locked === "boolean") setBgLocked(locked);
+    };
+    window.addEventListener("editor:bg-lock-changed", onLock);
+    return () => window.removeEventListener("editor:bg-lock-changed", onLock);
   }, []);
 
   // Single reliable load path for Edit/Use — set JSON before mounting canvas
@@ -505,7 +517,6 @@ export default function CreatePage() {
   const isText = selectedType === "i-text" || selectedType === "text";
   const isImage = selectedType === "image";
   const isQrObj = isImage && !!selectedMeta.isQr;
-  const isBackgroundImg = isImage && !!selectedMeta.isBackground;
   const isPhotoImg = isImage && !selectedMeta.isQr && !selectedMeta.isBackground;
   const isShape =
     selectedType === "rect" ||
@@ -710,6 +721,15 @@ export default function CreatePage() {
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setZoom(Math.min(200, zoom + 10))}><ZoomIn className="h-3.5 w-3.5" /></Button>
               <Button variant="ghost" size="icon" className="h-8 w-8" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={() => window.dispatchEvent(new Event("editor:undo"))}><Undo className="h-3.5 w-3.5" /></Button>
               <Button variant="ghost" size="icon" className="h-8 w-8" title="Redo (Ctrl+Y)" disabled={!canRedo} onClick={() => window.dispatchEvent(new Event("editor:redo"))}><Redo className="h-3.5 w-3.5" /></Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                title={bgLocked ? "Unlock background" : "Lock background"}
+                onClick={() => window.dispatchEvent(new Event("editor:toggle-bg-lock"))}
+              >
+                {bgLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+              </Button>
 
               <Button
                 variant="outline"
@@ -879,39 +899,6 @@ export default function CreatePage() {
                     onChange={(e) => applyTextStyle({ fill: e.target.value })} />
                   <Input className="h-8 text-xs" value={textStyle.fill} onChange={(e) => applyTextStyle({ fill: e.target.value })} />
                 </div>
-              </div>
-            )}
-
-            {/* Background image selected — not a photo field */}
-            {isBackgroundImg && (
-              <div className="space-y-2 border-t border-border pt-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Background</p>
-                <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-                  Full-card background. Lock it so text multi-select works; unlock to resize/move.
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-[11px]"
-                    onClick={() => window.dispatchEvent(new Event("editor:toggle-bg-lock"))}
-                  >
-                    Unlock / Lock
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-[11px] text-destructive"
-                    onClick={() => window.dispatchEvent(new Event("editor:delete"))}
-                  >
-                    Delete
-                  </Button>
-                </div>
-                <p className="text-[10px] text-muted-foreground">
-                  After unlock you can drag/resize. Lock again when done.
-                </p>
               </div>
             )}
 
