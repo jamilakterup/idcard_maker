@@ -761,15 +761,29 @@ export default function CreatePage() {
             </div>
 
             {!selectedId && (
-              <div className="rounded-lg border border-dashed border-border bg-muted/30 p-3 text-[11px] text-muted-foreground leading-relaxed">
-                <p className="font-medium text-foreground mb-1">How to use</p>
-                <ul className="list-disc pl-3.5 space-y-1">
-                  <li><b>Text</b> — click canvas to place</li>
-                  <li><b>Shape / Line</b> — drag on canvas to draw size</li>
-                  <li>Purple guides + distance labels while moving</li>
-                  <li>Front / Back tabs keep designs separate</li>
-                  <li>Select an object to edit its options here</li>
-                </ul>
+              <div className="space-y-3">
+                <div className="rounded-lg border border-dashed border-border bg-muted/30 p-3 text-[11px] text-muted-foreground leading-relaxed">
+                  <p className="font-medium text-foreground mb-1">How to use</p>
+                  <ul className="list-disc pl-3.5 space-y-1">
+                    <li><b>Text</b> — click canvas to place</li>
+                    <li><b>Multi-select</b> — drag a box, or Shift+click</li>
+                    <li>Then use Align (Top / V Center…) for same height</li>
+                    <li>Front / Back tabs keep designs separate</li>
+                    <li>Select an object to edit its options here</li>
+                  </ul>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-[11px] w-full"
+                  onClick={() => window.dispatchEvent(new Event("editor:select-bg"))}
+                >
+                  Select background
+                </Button>
+                <p className="text-[10px] text-muted-foreground -mt-1">
+                  Background stays locked by default so you can multi-select text freely.
+                </p>
               </div>
             )}
 
@@ -868,6 +882,39 @@ export default function CreatePage() {
               </div>
             )}
 
+            {/* Background image selected — not a photo field */}
+            {isBackgroundImg && (
+              <div className="space-y-2 border-t border-border pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Background</p>
+                <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                  Full-card background. Lock it so text multi-select works; unlock to resize/move.
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-[11px]"
+                    onClick={() => window.dispatchEvent(new Event("editor:toggle-bg-lock"))}
+                  >
+                    Unlock / Lock
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-[11px] text-destructive"
+                    onClick={() => window.dispatchEvent(new Event("editor:delete"))}
+                  >
+                    Delete
+                  </Button>
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  After unlock you can drag/resize. Lock again when done.
+                </p>
+              </div>
+            )}
+
             {/* QR selected — no CSV photo type needed */}
             {isQrObj && (
               <div className="space-y-2 border-t border-border pt-3">
@@ -946,6 +993,11 @@ export default function CreatePage() {
                         if (fieldTitle.trim()) addDynamicField(fieldTitle.trim());
                       }}
                     />
+                    <p className="text-[10px] text-muted-foreground leading-snug pt-0.5">
+                      Bulk: upload photos named like <code className="text-foreground">ID.jpg</code> or{" "}
+                      <code className="text-foreground">Name.png</code> matching this CSV column value.
+                      Or put image URL in that CSV column. Full photo is scaled to fit the box (no crop).
+                    </p>
                   </div>
                 )}
                 <div className="space-y-1">
@@ -1100,6 +1152,9 @@ export default function CreatePage() {
                   ))}
                 </div>
                 <p className="text-[10px] text-muted-foreground">Enter + blur applies. Arrow keys nudge 1px (Shift=10).</p>
+                <p className="text-[10px] text-muted-foreground pt-1">
+                  Align — single: to card · multi-select: to each other (same top / center)
+                </p>
                 <div className="grid grid-cols-3 gap-1">
                   {[
                     ["left", "Left"],
@@ -1123,31 +1178,6 @@ export default function CreatePage() {
                       {label}
                     </Button>
                   ))}
-                </div>
-                <p className="text-[10px] text-muted-foreground pt-1">Multi-select (Shift+click) then distribute:</p>
-                <div className="grid grid-cols-2 gap-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-[10px]"
-                    onClick={() =>
-                      window.dispatchEvent(new CustomEvent("editor:distribute", { detail: "horizontal" }))
-                    }
-                  >
-                    Distribute H
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-[10px]"
-                    onClick={() =>
-                      window.dispatchEvent(new CustomEvent("editor:distribute", { detail: "vertical" }))
-                    }
-                  >
-                    Distribute V
-                  </Button>
                 </div>
               </div>
             )}

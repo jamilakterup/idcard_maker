@@ -108,6 +108,61 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     }
   };
 
+  /**
+   * Apply lock state on full-card background.
+   * Locked (default): evented=false so marquee multi-select & text clicks work freely.
+   * Unlocked: full controls for resize/move.
+   */
+  const applyBgLockState = (
+    fo: FabricObject & { data?: { isBackground?: boolean; isBgLocked?: boolean }; name?: string },
+    locked: boolean
+  ) => {
+    fo.data = { ...(fo.data || {}), isBackground: true, isBgLocked: locked };
+    if (locked) {
+      fo.set({
+        selectable: false,
+        evented: false,
+        hasControls: false,
+        hasBorders: false,
+        lockMovementX: true,
+        lockMovementY: true,
+        lockScalingX: true,
+        lockScalingY: true,
+        lockRotation: true,
+        hoverCursor: "default",
+        moveCursor: "default",
+      });
+    } else {
+      fo.set({
+        selectable: true,
+        evented: true,
+        hasControls: true,
+        hasBorders: true,
+        lockMovementX: false,
+        lockMovementY: false,
+        lockScalingX: false,
+        lockScalingY: false,
+        lockRotation: false,
+        hoverCursor: "move",
+        moveCursor: "move",
+      });
+    }
+  };
+
+  const normalizeBgObjects = (c: FabricCanvas) => {
+    c.getObjects().forEach((o) => {
+      const fo = o as FabricObject & {
+        name?: string;
+        data?: { isBackground?: boolean; isBgLocked?: boolean };
+      };
+      if (fo.name === "bg-image" || fo.data?.isBackground) {
+        const locked = fo.data?.isBgLocked !== false; // default locked
+        applyBgLockState(fo, locked);
+        c.sendToBack(fo);
+      }
+    });
+  };
+
   const pushHistory = useCallback(
     (c: FabricCanvas) => {
       if (isRestoringRef.current) return;
@@ -199,6 +254,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
               }
             }
           });
+          normalizeBgObjects(fc!);
           fc!.renderAll();
           isRestoringRef.current = false;
           finishInit(serialize(fc!));
@@ -394,6 +450,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
     isRestoringRef.current = true;
     if (json) {
       c.loadFromJSON(json, () => {
+        normalizeBgObjects(c);
         c.renderAll();
         isRestoringRef.current = false;
         const hist = side === "front" ? st.frontHistory : st.backHistory;
@@ -629,19 +686,20 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
           originY: "top",
           left: 0,
           top: 0,
-          selectable: true,
-          evented: true,
           name: "bg-image",
           data: {
             isBackground: true,
+            isBgLocked: true,
             isDynamic: false,
             isPhoto: false,
             fieldTitle: "",
           },
         });
+        applyBgLockState(img as FabricObject & { data?: { isBackground?: boolean; isBgLocked?: boolean }; name?: string }, true);
         c.add(img);
         c.sendToBack(img);
-        c.setActiveObject(img);
+        // Don't auto-select BG after apply — keep focus on designing text/photos
+        c.discardActiveObject();
         c.renderAll();
         pushHistory(c);
       }, { crossOrigin: "anonymous" });
@@ -690,6 +748,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       if (!json) return;
       isRestoringRef.current = true;
       c.loadFromJSON(json, () => {
+        normalizeBgObjects(c);
         c.renderAll();
         isRestoringRef.current = false;
       });
@@ -700,6 +759,7 @@ export function IdCanvas({ initialJson, blank }: IdCanvasProps) {
       if (!json) return;
       isRestoringRef.current = true;
       c.loadFromJSON(json, () => {
+        normalizeBgObjects(c);
         c.renderAll();
         isRestoringRef.current = false;
       });
@@ -1094,6 +1154,7 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       if (!detail?.json) return;
       isRestoringRef.current = true;
       c.loadFromJSON(detail.json, () => {
+        normalizeBgObjects(c);
         c.renderAll();
         isRestoringRef.current = false;
         initSideHistory(useEditorStore.getState().side, serialize(c));
@@ -1129,27 +1190,133 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
 
     const alignOnCanvas = (e: Event) => {
       const where = (e as CustomEvent).detail as string;
-      // Support multi-select: align each object (or active group) to canvas edges
       const active = c.getActiveObject();
       if (!active) return;
-      const targets =
-        active.type === "activeSelection"
-          ? (active as import("fabric").fabric.ActiveSelection).getObjects()
-          : [active];
-      targets.forEach((obj) => {
-        const bound = obj.getBoundingRect(true, true);
-        if (where === "left") obj.set("left", (obj.left || 0) - bound.left);
-        if (where === "right") obj.set("left", (obj.left || 0) + (cfg.widthPx - bound.left - bound.width));
-        if (where === "top") obj.set("top", (obj.top || 0) - bound.top);
-        if (where === "bottom") obj.set("top", (obj.top || 0) + (cfg.heightPx - bound.top - bound.height));
-        if (where === "hcenter") obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
-        if (where === "vcenter") obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
-        if (where === "center") {
-          obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
-          obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
-        }
-        obj.setCoords();
+
+      // Multi-select: align objects relative to each other (same top / same center…)
+      if (active.type === "activeSelection") {
+        const sel = active as import("fabric").fabric.ActiveSelection;
+        const targets = sel.getObjects();
+        if (targets.length < 2) return;
+
+        const bounds = targets.map((obj) => ({
+          obj,
+          b: obj.getBoundingRect(true, true),
+        }));
+        const minL = Math.min(...bounds.map((x) => x.b.left));
+        const maxR = Math.max(...bounds.map((x) => x.b.left + x.b.width));
+        const minT = Math.min(...bounds.map((x) => x.b.top));
+        const maxB = Math.max(...bounds.map((x) => x.b.top + x.b.height));
+        const midX = (minL + maxR) / 2;
+        const midY = (minT + maxB) / 2;
+
+        bounds.forEach(({ obj, b }) => {
+          if (where === "left") obj.set("left", (obj.left || 0) + (minL - b.left));
+          if (where === "right") obj.set("left", (obj.left || 0) + (maxR - (b.left + b.width)));
+          if (where === "top") obj.set("top", (obj.top || 0) + (minT - b.top));
+          if (where === "bottom") obj.set("top", (obj.top || 0) + (maxB - (b.top + b.height)));
+          if (where === "hcenter") obj.set("left", (obj.left || 0) + (midX - (b.left + b.width / 2)));
+          if (where === "vcenter") obj.set("top", (obj.top || 0) + (midY - (b.top + b.height / 2)));
+          if (where === "center") {
+            obj.set("left", (obj.left || 0) + (midX - (b.left + b.width / 2)));
+            obj.set("top", (obj.top || 0) + (midY - (b.top + b.height / 2)));
+          }
+          obj.setCoords();
+        });
+        sel.setCoords();
+        c.renderAll();
+        pushHistory(c);
+        return;
+      }
+
+      // Single object: align to canvas edges / center
+      const obj = active;
+      const bound = obj.getBoundingRect(true, true);
+      if (where === "left") obj.set("left", (obj.left || 0) - bound.left);
+      if (where === "right") obj.set("left", (obj.left || 0) + (cfg.widthPx - bound.left - bound.width));
+      if (where === "top") obj.set("top", (obj.top || 0) - bound.top);
+      if (where === "bottom") obj.set("top", (obj.top || 0) + (cfg.heightPx - bound.top - bound.height));
+      if (where === "hcenter") obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
+      if (where === "vcenter") obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
+      if (where === "center") {
+        obj.set("left", (obj.left || 0) + (cfg.widthPx / 2 - (bound.left + bound.width / 2)));
+        obj.set("top", (obj.top || 0) + (cfg.heightPx / 2 - (bound.top + bound.height / 2)));
+      }
+      obj.setCoords();
+      c.renderAll();
+      pushHistory(c);
+    };
+
+    const selectBg = () => {
+      const bg = c.getObjects().find(
+        (o) =>
+          (o as FabricObject & { name?: string }).name === "bg-image" ||
+          (o as FabricObject & { data?: { isBackground?: boolean } }).data?.isBackground
+      ) as (FabricObject & { data?: { isBackground?: boolean; isBgLocked?: boolean }; name?: string }) | undefined;
+      if (!bg) return;
+      // Temporarily make selectable so Fabric can activate it
+      const wasLocked = bg.data?.isBgLocked !== false;
+      if (wasLocked) {
+        applyBgLockState(bg, false);
+        // Keep data flag locked until user unlocks explicitly via UI;
+        // but allow one-shot select for Delete / unlock toggle
+        bg.data = { ...(bg.data || {}), isBackground: true, isBgLocked: true };
+        bg.set({
+          selectable: true,
+          evented: true,
+          hasControls: false,
+          hasBorders: true,
+          lockMovementX: true,
+          lockMovementY: true,
+          lockScalingX: true,
+          lockScalingY: true,
+          lockRotation: true,
+          hoverCursor: "default",
+          moveCursor: "default",
+        });
+      }
+      c.setActiveObject(bg);
+      c.renderAll();
+      // Sync properties panel
+      useEditorStore.getState().setSelected(bg.name || "bg-image", "image", "", {
+        fieldTitle: "",
+        isDynamic: false,
+        defaultText: "",
+        isQr: false,
+        isBackground: true,
       });
+    };
+
+    const toggleBgLock = () => {
+      const active = c.getActiveObject() as
+        | (FabricObject & { name?: string; data?: { isBackground?: boolean; isBgLocked?: boolean } })
+        | undefined;
+      const bg =
+        active && (active.name === "bg-image" || active.data?.isBackground)
+          ? active
+          : (c.getObjects().find(
+              (o) =>
+                (o as FabricObject & { name?: string }).name === "bg-image" ||
+                (o as FabricObject & { data?: { isBackground?: boolean } }).data?.isBackground
+            ) as (FabricObject & { data?: { isBackground?: boolean; isBgLocked?: boolean }; name?: string }) | undefined);
+      if (!bg) return;
+      const currentlyLocked = bg.data?.isBgLocked !== false;
+      const nextLocked = !currentlyLocked;
+      applyBgLockState(bg, nextLocked);
+      if (nextLocked) {
+        // After locking, deselect so marquee works again
+        c.discardActiveObject();
+        useEditorStore.getState().setSelected(null, null, "");
+      } else {
+        c.setActiveObject(bg);
+        useEditorStore.getState().setSelected(bg.name || "bg-image", "image", "", {
+          fieldTitle: "",
+          isDynamic: false,
+          defaultText: "",
+          isQr: false,
+          isBackground: true,
+        });
+      }
       c.renderAll();
       pushHistory(c);
     };
@@ -1247,6 +1414,8 @@ img{max-width:min(96vw,900px);max-height:92vh;${radiusCss}box-shadow:0 16px 48px
       ["editor:set-position", setPosition as EventListener],
       ["editor:align", alignOnCanvas as EventListener],
       ["editor:distribute", distributeObjects as EventListener],
+      ["editor:select-bg", selectBg as EventListener],
+      ["editor:toggle-bg-lock", toggleBgLock as EventListener],
     ];
     list.forEach(([n, h]) => window.addEventListener(n, h));
 
